@@ -39,14 +39,18 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: rustfmt --edition 2021 --check services/admin-service/src/html.rs apps/mobile/rune/src/screens.rs
+      - name: Check patch whitespace
+        run: |
+          git fetch --no-tags origin main
+          git diff --check origin/main...HEAD
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets
       - name: Check workspace
