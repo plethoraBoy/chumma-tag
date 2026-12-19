@@ -136,6 +136,10 @@ pub enum Action {
         tag: bool,
     },
     LoadMatches,
+    Unmatch {
+        match_id: Uuid,
+        peer_id: Uuid,
+    },
     LoadConversations,
     OpenConversation {
         id: Uuid,
@@ -1145,6 +1149,23 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
             if let Some(list) = parse::<MatchListResponse>(&first.body) {
                 state.matches = list.matches;
             }
+        }
+        Action::Unmatch { match_id, peer_id } => {
+            state.matches.retain(|matched| matched.id != match_id);
+            let conversation_id = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id);
+            state
+                .conversations
+                .retain(|conversation| conversation.peer.user_id != peer_id);
+            if conversation_id.is_some() && state.open_conversation == conversation_id {
+                state.open_conversation = None;
+                state.messages.clear();
+                state.show_safety = false;
+            }
+            state.flash = Some("Match removed. This conversation is being closed.".into());
         }
         Action::LoadConversations => {
             if let Some(list) = parse::<ConversationListResponse>(&first.body) {
