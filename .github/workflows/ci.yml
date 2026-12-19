@@ -16,6 +16,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+
+  mobile-client:
+    name: Rune mobile client compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libgl1-mesa-dev \
+            libudev-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxinerama-dev \
+            libxkbcommon-dev \
+            libxrandr-dev
+      - name: Cache mobile Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/rune -> apps/mobile/rune/target
+      - name: Compile mobile client and test targets
+        run: cargo check --manifest-path apps/mobile/rune/Cargo.toml --all-targets --locked
   test:
     name: Format, lint and test
     runs-on: ubuntu-latest
