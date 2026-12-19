@@ -172,9 +172,12 @@ fn phone(state: &State, p: &Palette) -> El {
                     )
                     .on_press(|s: &mut State| submit_phone(s)),
                 ),
-        )
-        .child(ui::micro("Developer", p))
-        .child(server_field(state, p));
+        );
+    if cfg!(debug_assertions) {
+        bottom = bottom
+            .child(ui::micro("Developer connection", p))
+            .child(server_field(state, p));
+    }
     col().w_full().h_full()
         .padding(24.0)
         .gap(16.0)
