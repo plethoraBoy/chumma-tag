@@ -176,7 +176,6 @@ fn phone(state: &State, p: &Palette) -> El {
         .child(ui::micro("Developer", p))
         .child(server_field(state, p));
     col().w_full().h_full()
-        
         .padding(24.0)
         .gap(16.0)
         .child(
