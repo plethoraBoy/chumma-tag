@@ -1279,19 +1279,12 @@ fn chat_thread(state: &State, p: &Palette) -> El {
                         .h(42.0)
                         .on_press(move |s: &mut State| {
                             s.request(
-                                Action::LoadConversations,
-                                vec![
-                                    PendingCall::post(
-                                        "/v1/safety/blocks",
-                                        json!({ "user_id": peer_id }),
-                                    ),
-                                    PendingCall::get("/v1/chat/conversations"),
-                                ],
+                                Action::BlockUser { peer_id },
+                                vec![PendingCall::post(
+                                    "/v1/safety/blocks",
+                                    json!({ "user_id": peer_id }),
+                                )],
                             );
-                            s.open_conversation = None;
-                            s.messages.clear();
-                            s.show_safety = false;
-                            s.flash = Some("Blocked. You won't see each other again.".into());
                         }),
                 ),
         );
