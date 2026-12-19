@@ -39,6 +39,15 @@ fn validate_action(action: &str) -> ApiResult<()> {
     }
 }
 
+fn validate_expiry(expires_at: Option<DateTime<Utc>>) -> ApiResult<()> {
+    if expires_at.is_some_and(|expiry| expiry <= Utc::now()) {
+        return Err(ApiError::unprocessable(
+            "a restriction expiry must be in the future",
+        ));
+    }
+    Ok(())
+}
+
 type RestrictionRow = (
     Uuid,
     Uuid,
@@ -587,6 +596,7 @@ pub async fn internal_resolve_report(
         if restriction.reason.trim().is_empty() {
             return Err(ApiError::unprocessable("a restriction needs a reason"));
         }
+        validate_expiry(restriction.expires_at)?;
     }
 
     let mut tx = state.pool.begin().await?;
@@ -647,6 +657,7 @@ pub async fn internal_create_restriction(
     if body.reason.trim().is_empty() {
         return Err(ApiError::unprocessable("a restriction needs a reason"));
     }
+    validate_expiry(body.expires_at)?;
     if !chummatag_database::safety::account_is_active(&state.pool, body.user_id).await? {
         // Only refuse if the account does not exist at all; banned/deleted
         // accounts are looked up explicitly below.

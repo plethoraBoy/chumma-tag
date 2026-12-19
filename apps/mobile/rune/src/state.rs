@@ -136,7 +136,17 @@ pub enum Action {
         tag: bool,
     },
     LoadMatches,
+    Unmatch {
+        match_id: Uuid,
+        peer_id: Uuid,
+    },
+    BlockUser {
+        peer_id: Uuid,
+    },
     LoadConversations,
+    LoadConversationForPeer {
+        peer_id: Uuid,
+    },
     OpenConversation {
         id: Uuid,
         peer: Uuid,
@@ -797,11 +807,12 @@ impl State {
     /// Unknown peers return false so a bundle is claimed on first contact.
     pub fn has_session_with(&self, peer: Uuid) -> bool {
         self.peer_devices.get(&peer).is_some_and(|devices| {
-            devices.iter().all(|device| {
-                self.device_identities
-                    .get(device)
-                    .is_some_and(|identity| self.crypto.has_session(identity))
-            })
+            !devices.is_empty()
+                && devices.iter().all(|device| {
+                    self.device_identities
+                        .get(device)
+                        .is_some_and(|identity| self.crypto.has_session(identity))
+                })
         })
     }
 
@@ -1146,10 +1157,84 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                 state.matches = list.matches;
             }
         }
+        Action::Unmatch { match_id, peer_id } => {
+            state.matches.retain(|matched| matched.id != match_id);
+            let conversation_id = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id);
+            state
+                .conversations
+                .retain(|conversation| conversation.peer.user_id != peer_id);
+            if conversation_id.is_some() && state.open_conversation == conversation_id {
+                state.open_conversation = None;
+                state.messages.clear();
+                state.show_safety = false;
+            }
+            state.flash = Some("Match removed. This conversation is being closed.".into());
+        }
+        Action::BlockUser { peer_id } => {
+            let conversation_id = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id);
+            state.matches.retain(|matched| matched.peer.user_id != peer_id);
+            state
+                .conversations
+                .retain(|conversation| conversation.peer.user_id != peer_id);
+            if conversation_id.is_some() && state.open_conversation == conversation_id {
+                state.open_conversation = None;
+                state.messages.clear();
+                state.show_safety = false;
+            }
+            state.flash = Some("User blocked. They have been removed from your chats.".into());
+        }
         Action::LoadConversations => {
             if let Some(list) = parse::<ConversationListResponse>(&first.body) {
                 state.conversations = list.conversations;
             }
+        }
+        Action::LoadConversationForPeer { peer_id } => {
+            let Some(list) = parse::<ConversationListResponse>(&first.body) else {
+                state.error = Some("Could not load conversations. Try again.".into());
+                return;
+            };
+            state.conversations = list.conversations;
+            let Some(id) = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id)
+            else {
+                state.flash = Some(
+                    "Your match is ready. The chat is still being prepared; try again shortly."
+                        .into(),
+                );
+                return;
+            };
+
+            state.register_device();
+            let claim_bundle = !state.has_session_with(peer_id);
+            let mut calls = vec![
+                PendingCall::get(format!("/v1/chat/conversations/{id}/messages")),
+                PendingCall::get(format!("/v1/chat/users/{peer_id}/devices")),
+            ];
+            if claim_bundle {
+                calls.push(PendingCall::get(format!("/v1/chat/users/{peer_id}/bundle")));
+            }
+            calls.push(PendingCall::get(format!(
+                "/v1/chat/transparency/users/{peer_id}"
+            )));
+            state.request(
+                Action::OpenConversation {
+                    id,
+                    peer: peer_id,
+                    claim_bundle,
+                },
+                calls,
+            );
         }
         Action::OpenConversation {
             id,
@@ -2084,4 +2169,90 @@ mod tests {
         assert_eq!(state.persisted_user, Some(mine));
         assert_eq!(state.peer_devices.len(), 1);
     }
+
+    fn match_with(id: Uuid, peer: Uuid) -> MatchSummary {
+        MatchSummary {
+            id,
+            matched_at: chrono::Utc::now(),
+            status: "active".into(),
+            peer: RevealedProfile {
+                user_id: peer,
+                display_name: "Bob".into(),
+                bio: String::new(),
+                avatar_url: None,
+                interests: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn an_empty_peer_device_directory_is_not_encryption_ready() {
+        let peer = Uuid::new_v4();
+        let mut state = signed_in();
+        state.peer_devices.insert(peer, Vec::new());
+
+        assert!(
+            !state.has_session_with(peer),
+            "an empty device set cannot be reported as an established secure session"
+        );
+        assert!(!state.has_session_with(Uuid::new_v4()));
+    }
+
+    #[test]
+    fn successful_unmatch_removes_the_peer_and_closes_the_open_thread() {
+        let (peer, conversation, match_id) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut state = signed_in();
+        state.matches = vec![match_with(match_id, peer)];
+        state.conversations = vec![conversation_with(conversation, peer)];
+        state.open_conversation = Some(conversation);
+        state.messages = vec![peer_message(
+            conversation,
+            peer,
+            Uuid::new_v4(),
+            "ciphertext",
+        )];
+
+        apply(
+            &mut state,
+            Action::Unmatch {
+                match_id,
+                peer_id: peer,
+            },
+            vec![Ok(response(json!({ "ok": true })))],
+        );
+
+        assert!(state.matches.is_empty());
+        assert!(state.conversations.is_empty());
+        assert!(state.open_conversation.is_none());
+        assert!(state.messages.is_empty());
+    }
+
+    #[test]
+    fn successful_block_removes_the_peer_and_closes_the_open_thread() {
+        let (peer, conversation, match_id) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut state = signed_in();
+        state.matches = vec![match_with(match_id, peer)];
+        state.conversations = vec![conversation_with(conversation, peer)];
+        state.open_conversation = Some(conversation);
+        state.messages = vec![peer_message(
+            conversation,
+            peer,
+            Uuid::new_v4(),
+            "ciphertext",
+        )];
+
+        apply(
+            &mut state,
+            Action::BlockUser { peer_id: peer },
+            vec![Ok(response(json!({ "ok": true })))],
+        );
+
+        assert!(state.matches.is_empty());
+        assert!(state.conversations.is_empty());
+        assert!(state.open_conversation.is_none());
+        assert!(state.messages.is_empty());
+    }
+
 }

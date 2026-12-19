@@ -1,9 +1,9 @@
 //! Design tokens and shared UI building blocks.
 //!
 //! Two finished themes (light and dark) built from solid colours only: no
-//! gradients anywhere. Cobalt brand, butter highlights, coral for danger and
-//! mint for success on calm neutral surfaces, with Bricolage Grotesque
-//! headlines and Inter body copy.
+//! gradients anywhere. A restrained ink-and-porcelain palette uses periwinkle
+//! for actions, warm brass for highlights, coral for danger and mint for
+//! success, with Bricolage Grotesque headlines and Inter body copy.
 
 use rune::{
     el, text, text_input, Color, Curve, Easing, El, Family, Icon, ScrollSpec, Spring,
@@ -131,32 +131,32 @@ pub struct Palette {
 
 pub fn palette(dark: bool) -> Palette {
     let pastels = (
-        Color::srgb(0xD8CCFF),
-        Color::srgb(0xFFC9A8),
-        Color::srgb(0xB9F2D0),
-        Color::srgb(0x1B1730),
+        Color::srgb(0xD9DDF4),
+        Color::srgb(0xEED7C8),
+        Color::srgb(0xCCE7DA),
+        Color::srgb(0x1D2537),
     );
     if dark {
         Palette {
             dark,
-            bg: Color::srgb(0x0B0D12),
-            surface: Color::srgb(0x151A24),
-            surface_alt: Color::srgb(0x1E2532),
-            input: Color::srgb(0x10151E),
-            text: Color::srgb(0xF3F5FA),
-            muted: Color::srgb(0xA6B0C4),
-            faint: Color::srgb(0x8290A6),
-            brand: Color::srgb(0x7C97FF),
-            on_brand: Color::srgb(0x0A0F1E),
-            butter: Color::srgb(0xFFD43B),
-            on_butter: Color::srgb(0x1A1405),
-            coral: Color::srgb(0xFF8A8A),
-            coral_soft: Color::srgba(0xFF8A8A24),
-            mint: Color::srgb(0x5EE6A8),
-            mint_soft: Color::srgba(0x5EE6A81F),
-            border: Color::srgb(0x273144),
-            border_strong: Color::srgb(0x3A4760),
-            shadow: Color::srgba(0x00000059),
+            bg: Color::srgb(0x090D15),
+            surface: Color::srgb(0x131B29),
+            surface_alt: Color::srgb(0x1A2638),
+            input: Color::srgb(0x101724),
+            text: Color::srgb(0xF4F6FB),
+            muted: Color::srgb(0xA5B2C7),
+            faint: Color::srgb(0x7D8AA2),
+            brand: Color::srgb(0x9FB3FF),
+            on_brand: Color::srgb(0x111A32),
+            butter: Color::srgb(0xE9CA82),
+            on_butter: Color::srgb(0x211A0A),
+            coral: Color::srgb(0xF08F94),
+            coral_soft: Color::srgba(0xF08F9420),
+            mint: Color::srgb(0x6DD7B0),
+            mint_soft: Color::srgba(0x6DD7B01F),
+            border: Color::srgb(0x29374D),
+            border_strong: Color::srgb(0x3D4E69),
+            shadow: Color::srgba(0x0000004D),
             lilac: pastels.0,
             peach: pastels.1,
             mint_fill: pastels.2,
@@ -165,24 +165,24 @@ pub fn palette(dark: bool) -> Palette {
     } else {
         Palette {
             dark,
-            bg: Color::srgb(0xF4F5FA),
+            bg: Color::srgb(0xF5F7FB),
             surface: Color::srgb(0xFFFFFF),
-            surface_alt: Color::srgb(0xEEF1F8),
-            input: Color::srgb(0xF2F4FA),
-            text: Color::srgb(0x11141C),
-            muted: Color::srgb(0x47516A),
-            faint: Color::srgb(0x6B758A),
-            brand: Color::srgb(0x2F54EB),
+            surface_alt: Color::srgb(0xEDF1F7),
+            input: Color::srgb(0xF5F7FC),
+            text: Color::srgb(0x141B2A),
+            muted: Color::srgb(0x57647B),
+            faint: Color::srgb(0x7A879C),
+            brand: Color::srgb(0x344FAE),
             on_brand: Color::srgb(0xFFFFFF),
-            butter: Color::srgb(0xFFD43B),
-            on_butter: Color::srgb(0x1A1405),
-            coral: Color::srgb(0xD92D4B),
-            coral_soft: Color::srgba(0xD92D4B14),
-            mint: Color::srgb(0x0E9F6E),
-            mint_soft: Color::srgba(0x0E9F6E1A),
-            border: Color::srgb(0xE2E6F0),
-            border_strong: Color::srgb(0xC8CFDF),
-            shadow: Color::srgba(0x141C3014),
+            butter: Color::srgb(0xF0D798),
+            on_butter: Color::srgb(0x34270D),
+            coral: Color::srgb(0xC84C5A),
+            coral_soft: Color::srgba(0xC84C5A14),
+            mint: Color::srgb(0x0D8762),
+            mint_soft: Color::srgba(0x0D876218),
+            border: Color::srgb(0xE1E7F0),
+            border_strong: Color::srgb(0xC8D2E1),
+            shadow: Color::srgba(0x141C3012),
             lilac: pastels.0,
             peach: pastels.1,
             mint_fill: pastels.2,
@@ -266,7 +266,7 @@ pub fn card(key: &str, p: &Palette) -> El {
         .key(key.to_string())
         .w_full()
         .padding(18.0)
-        .radius(22.0)
+        .radius(18.0)
         .fill(p.surface)
         .border(1.0, p.border)
         .shadow(10.0, 28.0, p.shadow)
@@ -398,7 +398,7 @@ pub fn primary_button(label: impl AsRef<str>, key: &str, p: &Palette) -> El {
         el().key(key.to_string())
             .h(54.0)
             .center()
-            .radius(999.0)
+            .radius(16.0)
             .fill(p.brand)
             .shadow(8.0, 20.0, p.shadow)
             .continuous_corners()
@@ -414,7 +414,7 @@ pub fn secondary_button(label: impl AsRef<str>, key: &str, p: &Palette) -> El {
             .px(16.0)
             .center_y()
             .center()
-            .radius(999.0)
+            .radius(14.0)
             .fill(p.surface)
             .border(1.0, p.border_strong)
             .child(text(label.as_ref()).font(BUTTON_SM).color(p.text)),
@@ -429,7 +429,7 @@ pub fn small_button(label: impl AsRef<str>, key: &str, p: &Palette) -> El {
             .px(14.0)
             .center_y()
             .center()
-            .radius(999.0)
+            .radius(13.0)
             .fill(p.surface_alt)
             .border(1.0, p.border)
             .child(text(label.as_ref()).font(BUTTON_SM).color(p.text)),
@@ -444,7 +444,7 @@ pub fn danger_button(label: impl AsRef<str>, key: &str, p: &Palette) -> El {
             .px(16.0)
             .center_y()
             .center()
-            .radius(999.0)
+            .radius(14.0)
             .fill(p.coral_soft)
             .border(1.0, p.coral.alpha(0.42))
             .child(text(label.as_ref()).font(BUTTON_SM).color(p.coral)),
@@ -475,7 +475,7 @@ pub fn chip(label: impl AsRef<str>, selected: bool, p: &Palette) -> El {
             .px(14.0)
             .center_y()
             .center()
-            .radius(999.0)
+            .radius(12.0)
             .fill(if selected { p.brand } else { p.input })
             .border(
                 1.0,
@@ -533,7 +533,7 @@ pub fn banner(message: &str, error: bool, p: &Palette) -> El {
             .padding(12.0)
             .gap(10.0)
             .center_y()
-            .radius(999.0)
+            .radius(14.0)
             .fill(fill)
             .border(1.0, border)
             .child(text(message).font(CAPTION).color(ink).wrap().grow(1.0)),
@@ -554,7 +554,7 @@ pub fn field(
         .color(p.text)
         .h(56.0)
         .padding(14.0)
-        .radius(999.0)
+        .radius(14.0)
         .fill(p.input)
         .border(1.0, p.border_strong);
     if label.is_empty() {
@@ -583,7 +583,7 @@ pub fn field_code(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
         .color(p.text)
         .h(64.0)
         .padding(18.0)
-        .radius(999.0)
+        .radius(14.0)
         .fill(p.input)
         .border(1.0, p.border_strong)
         .label(label)
@@ -658,6 +658,12 @@ pub static ICON_CHATS: Icon = Icon {
     name: "ct-chats",
     view: 24.0,
     body: r#"<path d="M4.6 6.6C4.6 5.4 5.5 4.5 6.7 4.5H17.3C18.5 4.5 19.4 5.4 19.4 6.6V14.3C19.4 15.5 18.5 16.4 17.3 16.4H9.6L5.7 19.8V16.3C5 16 4.6 15.3 4.6 14.5Z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/><circle cx="9" cy="10.4" r="1.05" fill="currentColor"/><circle cx="12.5" cy="10.4" r="1.05" fill="currentColor"/><circle cx="16" cy="10.4" r="1.05" fill="currentColor"/>"#,
+};
+
+pub static ICON_ARROW_RIGHT: Icon = Icon {
+    name: "ct-arrow-right",
+    view: 24.0,
+    body: r#"<path d="M5 12H19M12 5L19 12L12 19" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static ICON_PROFILE: Icon = Icon {

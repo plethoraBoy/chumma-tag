@@ -152,56 +152,58 @@ fn phone(state: &State, p: &Palette) -> El {
     bottom = bottom
         .child(
             row().w_full().gap(8.0).center_y()
-                .padding(6.0)
-                .radius(999.0)
-                .fill(p.brand.alpha(0.18))
-                .border(1.0, p.border_strong)
+                .padding(5.0)
+                .radius(18.0)
+                .fill(p.surface)
+                .border(1.0, p.border)
                 .child(
                     ui::field(&state.phone, "phone", "Phone number", "+1 555 010 9999", p)
                         .grow(1.0)
                         .h(52.0)
-                        .radius(999.0)
+                        .radius(14.0)
                         .on_edit(|s: &mut State| &mut s.phone)
                         .on_submit(|s: &mut State, _| submit_phone(s)),
                 )
                 .child(
                     ui::pressable(
-                        el().key("send-code").label("Send code").w(52.0).h(52.0).center().radius(999.0)
+                        el().key("send-code").label("Send code").w(52.0).h(52.0).center().radius(14.0)
                             .fill(p.brand)
-                            .child(icon(&ui::ICON_CHATS, 20.0).color(p.on_brand)),
+                            .child(icon(&ui::ICON_ARROW_RIGHT, 20.0).color(p.on_brand)),
                     )
                     .on_press(|s: &mut State| submit_phone(s)),
                 ),
-        )
-        .child(ui::micro("Developer", p))
-        .child(server_field(state, p));
+        );
+    if cfg!(debug_assertions) {
+        bottom = bottom
+            .child(ui::micro("Developer connection", p))
+            .child(server_field(state, p));
+    }
     col().w_full().h_full()
-        .radial_gradient(
-            [0.5, 1.05],
-            560.0,
-            [
-                (0.0, p.brand.alpha(0.85)),
-                (0.45, p.brand.alpha(0.35)),
-                (1.0, Color::TRANSPARENT),
-            ],
-        )
         .padding(24.0)
-        .gap(16.0)
+        .gap(18.0)
+        .child(row().w_full().child(ui::brand_row(p)))
         .child(
-            col().w_full().grow(1.0).center().gap(14.0)
+            col().w_full().grow(1.0).center().gap(13.0)
                 .child(
-                    el().w(96.0).h(96.0).radius(48.0).fill(p.brand)
-                        .shadow(20.0, 60.0, p.brand.alpha(0.45))
+                    el().w(88.0).h(88.0).radius(26.0).fill(p.brand)
+                        .shadow(14.0, 30.0, p.shadow)
                         .center()
                         .child(text("C").font(ui::DISPLAY).color(p.on_brand)),
                 )
+                .child(ui::eyebrow("REAL-WORLD CONNECTIONS", p))
                 .child(
-                    row().w_full().justify_center()
-                        .child(text("Meet people nearby.").font(ui::DISPLAY).color(p.text)),
+                    text("Meet people nearby.")
+                        .font(ui::DISPLAY)
+                        .color(p.text)
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
-                    row().w_full().justify_center()
-                        .child(text("Anonymous until you both Tag.").font(ui::DISPLAY).color(p.brand)),
+                    ui::caption(
+                        "Anonymous until you both Tag. Your profile stays private until a mutual connection.",
+                        p,
+                    )
+                    .w_full(),
                 ),
         )
         .child(bottom)
@@ -495,24 +497,27 @@ fn app_header(state: &State, p: &Palette) -> El {
     row()
         .w_full()
         .px(18.0)
-        .pt(12.0)
-        .pb(8.0)
-        .gap(10.0)
+        .pt(14.0)
+        .pb(10.0)
+        .gap(12.0)
         .center_y()
-        .child(ui::avatar(&name, 40.0, p))
+        .child(ui::avatar(&name, 44.0, p))
         .child(
             col()
                 .grow(1.0)
-                .gap(1.0)
+                .gap(2.0)
+                .child(ui::eyebrow("YOUR CHUMMATAG", p))
                 .child(
-                    text(format!("Hi, {name}"))
-                        .font(ui::BODY_STRONG)
+                    text(name.clone())
+                        .font(ui::HEADING)
                         .color(p.text)
                         .truncate(),
                 ),
         )
         .child(if state.busy {
-            ui::pill("Syncing", p)
+            ui::outline_pill("Syncing", p)
+        } else if state.device_pending {
+            ui::outline_pill("Device review", p)
         } else {
             el()
         })
@@ -522,12 +527,12 @@ fn app_header(state: &State, p: &Palette) -> El {
 fn tab_bar(state: &State, p: &Palette) -> El {
     let mut dock = row()
         .w_full()
-        .h(72.0)
-        .padding(12.0)
-        .gap(4.0)
+        .h(82.0)
+        .padding(9.0)
+        .gap(2.0)
         .center_y()
-        .radius(999.0)
-        .fill(p.surface_alt.alpha(0.92))
+        .radius(26.0)
+        .fill(p.surface_alt)
         .border(1.0, p.border)
         .shadow(14.0, 34.0, p.shadow)
         .continuous_corners()
@@ -541,25 +546,40 @@ fn tab_bar(state: &State, p: &Palette) -> El {
             Tab::Profile => &ui::ICON_PROFILE,
         };
         dock = dock.child(
-            row().child(ui::pressable(
-                el()
-                    .key(format!("tab-{}", tab.label()))
-                    .w(48.0)
-                    .h(48.0)
-                    .center()
-                    .radius(999.0)
-                    .fill(if active { p.brand } else { Color::TRANSPARENT })
-                    .border(1.0, if active { p.on_brand.alpha(0.22) } else { Color::TRANSPARENT })
-                    .motion(Spring::SNAPPY)
-                    .role("button")
-                    .label(tab.label())
-                    .child(icon(
-                        glyph,
-                        20.0,
-                    )
-                    .color(if active { p.on_brand } else { p.muted }))
-                    .on_press(move |s: &mut State| s.switch_tab(tab)),
-            )),
+            col()
+                .w_full()
+                .gap(4.0)
+                .center()
+                .child(ui::pressable(
+                    el()
+                        .key(format!("tab-{}", tab.label()))
+                        .w(46.0)
+                        .h(42.0)
+                        .center()
+                        .radius(15.0)
+                        .fill(if active { p.brand } else { Color::TRANSPARENT })
+                        .border(
+                            1.0,
+                            if active {
+                                p.on_brand.alpha(0.18)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )
+                        .motion(Spring::SNAPPY)
+                        .role("button")
+                        .label(tab.label())
+                        .child(
+                            icon(glyph, 19.0)
+                                .color(if active { p.on_brand } else { p.muted }),
+                        )
+                        .on_press(move |s: &mut State| s.switch_tab(tab)),
+                ))
+                .child(
+                    text(tab.label())
+                        .font(ui::NAV)
+                        .color(if active { p.text } else { p.faint }),
+                ),
         );
     }
     col().w_full().px(18.0).pt(6.0).pb(12.0).child(dock)
@@ -627,9 +647,9 @@ fn radar(p: &Palette) -> El {
 fn discover(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("discover")
         .px(18.0)
-        .pt(2.0)
-        .pb(8.0)
-        .gap(14.0);
+        .pt(6.0)
+        .pb(12.0)
+        .gap(16.0);
     column = column.child(
         row()
             .w_full()
@@ -637,8 +657,9 @@ fn discover(state: &State, p: &Palette) -> El {
             .items_end()
             .child(
                 col()
-                    .gap(2.0)
+                    .gap(4.0)
                     .grow(1.0)
+                    .child(ui::eyebrow("CROSS PATHS, NOT PROFILES", p))
                     .child(ui::title("Discover", p)),
             )
             .child(if state.discovering {
@@ -838,9 +859,9 @@ fn discover(state: &State, p: &Palette) -> El {
 fn matches(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("matches")
         .px(18.0)
-        .pt(2.0)
-        .pb(8.0)
-        .gap(12.0);
+        .pt(6.0)
+        .pb(12.0)
+        .gap(14.0);
     column = column.child(
         row()
             .w_full()
@@ -848,8 +869,9 @@ fn matches(state: &State, p: &Palette) -> El {
             .items_end()
             .child(
                 col()
-                    .gap(2.0)
+                    .gap(4.0)
                     .grow(1.0)
+                    .child(ui::eyebrow("MUTUAL CONNECTIONS", p))
                     .child(ui::title("Matches", p)),
             )
             .child(if state.matches.is_empty() {
@@ -865,6 +887,7 @@ fn matches(state: &State, p: &Palette) -> El {
     let mut list = col().key("match-list").w_full().gap(12.0);
     for m in &state.matches {
         let match_id = m.id;
+        let peer_id = m.peer.user_id;
         let mut card = ui::card(&format!("match-{match_id}"), p).child(
             row()
                 .w_full()
@@ -909,7 +932,7 @@ fn matches(state: &State, p: &Palette) -> El {
                             .on_press(move |s: &mut State| {
                                 s.tab = Tab::Chats;
                                 s.request(
-                                    Action::LoadConversations,
+                                    Action::LoadConversationForPeer { peer_id },
                                     vec![PendingCall::get("/v1/chat/conversations")],
                                 );
                             }),
@@ -918,7 +941,7 @@ fn matches(state: &State, p: &Palette) -> El {
                         ui::danger_button("Unmatch", &format!("unmatch-{match_id}"), p)
                             .on_press(move |s: &mut State| {
                                 s.request(
-                                    Action::LoadMatches,
+                                    Action::Unmatch { match_id, peer_id },
                                     vec![PendingCall::post(
                                         format!("/v1/matching/matches/{match_id}/unmatch"),
                                         json!({ "reason": "user_unmatched" }),
@@ -969,8 +992,6 @@ fn open_conversation(s: &mut State, id: Uuid) {
         calls.push(PendingCall::get(format!("/v1/chat/users/{peer}/bundle")));
     }
     calls.push(PendingCall::get(format!("/v1/chat/transparency/users/{peer}")));
-    if false {
-    }
     s.request(
         Action::OpenConversation {
             id,
@@ -984,9 +1005,9 @@ fn open_conversation(s: &mut State, id: Uuid) {
 fn chats(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("chats")
         .px(18.0)
-        .pt(2.0)
-        .pb(8.0)
-        .gap(12.0);
+        .pt(6.0)
+        .pb(12.0)
+        .gap(14.0);
     column = column.child(
         row()
             .w_full()
@@ -994,8 +1015,9 @@ fn chats(state: &State, p: &Palette) -> El {
             .items_end()
             .child(
                 col()
-                    .gap(2.0)
+                    .gap(4.0)
                     .grow(1.0)
+                    .child(ui::eyebrow("CONVERSATIONS", p))
                     .child(ui::title("Chats", p)),
             )
             .child(if state.conversations.is_empty() {
@@ -1236,7 +1258,17 @@ fn chat_thread(state: &State, p: &Palette) -> El {
                         .grow(1.0)
                         .gap(1.0)
                         .child(text(peer_name).font(ui::SUBHEAD).color(p.text).truncate())
-                        .child(ui::micro("Private chat", p)),
+                        .child(ui::micro(
+                            if peer_id
+                                .map(|peer| state.has_session_with(peer))
+                                .unwrap_or(false)
+                            {
+                                "End-to-end encrypted"
+                            } else {
+                                "Secure setup pending"
+                            },
+                            p,
+                        )),
                 ),
         );
     if let Some(peer_id) = peer_id {
@@ -1255,19 +1287,12 @@ fn chat_thread(state: &State, p: &Palette) -> El {
                         .h(42.0)
                         .on_press(move |s: &mut State| {
                             s.request(
-                                Action::LoadConversations,
-                                vec![
-                                    PendingCall::post(
-                                        "/v1/safety/blocks",
-                                        json!({ "user_id": peer_id }),
-                                    ),
-                                    PendingCall::get("/v1/chat/conversations"),
-                                ],
+                                Action::BlockUser { peer_id },
+                                vec![PendingCall::post(
+                                    "/v1/safety/blocks",
+                                    json!({ "user_id": peer_id }),
+                                )],
                             );
-                            s.open_conversation = None;
-                            s.messages.clear();
-                            s.show_safety = false;
-                            s.flash = Some("Blocked. You won't see each other again.".into());
                         }),
                 ),
         );
@@ -1627,9 +1652,9 @@ fn stat_tile(label: &str, value: usize, p: &Palette) -> El {
 fn profile(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("profile")
         .px(18.0)
-        .pt(2.0)
-        .pb(10.0)
-        .gap(14.0);
+        .pt(6.0)
+        .pb(12.0)
+        .gap(16.0);
     let status = if state
         .safety
         .as_ref()
@@ -1647,8 +1672,9 @@ fn profile(state: &State, p: &Palette) -> El {
             .items_end()
             .child(
                 col()
-                    .gap(2.0)
+                    .gap(4.0)
                     .grow(1.0)
+                    .child(ui::eyebrow("YOUR ACCOUNT & PRIVACY", p))
                     .child(ui::title("Profile", p)),
             )
             .child(status),
@@ -2051,9 +2077,6 @@ fn profile(state: &State, p: &Palette) -> El {
             }),
         )
         .child(ui::divider(p))
-        .child(ui::micro("Developer", p))
-        .child(server_field(state, p))
-        .child(ui::divider(p))
         .child(
             ui::secondary_button("Sign out", "sign-out", p).on_press(|s: &mut State| {
                 s.request(
@@ -2096,6 +2119,12 @@ fn profile(state: &State, p: &Palette) -> El {
             ui::secondary_button("Delete my account", "delete-account", p)
                 .on_press(|s: &mut State| s.confirm_delete = true),
         );
+    }
+    if cfg!(debug_assertions) {
+        account = account
+            .child(ui::divider(p))
+            .child(ui::micro("Developer connection", p))
+            .child(server_field(state, p));
     }
     column.child(account)
 }
