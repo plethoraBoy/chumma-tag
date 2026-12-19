@@ -772,7 +772,7 @@ pub async fn user_detail(
 <option value="ban">Ban</option>
 </select></div>
 <div><label>Reason</label><input name="reason" required></div>
-<div><label>Expires</label><input name="expires_at" type="datetime-local"></div>
+<div><label>Expires (UTC)</label><input name="expires_at" type="datetime-local"></div>
 </div>
 <button type="submit">Apply restriction</button>
 </form>"#,
@@ -806,7 +806,7 @@ pub async fn user_detail(
 <h2>Restrictions</h2>
 {restrictions_notice}
 <div class="card"><table>
-<thead><tr><th>Action</th><th>Reason</th><th>State</th><th>Created</th><th>Expires</th></tr></thead>
+<thead><tr><th>Action</th><th>Reason</th><th>State</th><th>Created</th><th>Expires (UTC)</th></tr></thead>
 <tbody>{restriction_rows}</tbody></table></div>
 <h2>Apply a restriction</h2><div class="card">{restriction_form}</div>
 <h2>Change account status</h2><div class="card">{status_form}</div>"#,
