@@ -1183,7 +1183,6 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
             state
                 .conversations
                 .retain(|conversation| conversation.peer.user_id != peer_id);
-            state.blocked.retain(|user| user.user_id != peer_id);
             if conversation_id.is_some() && state.open_conversation == conversation_id {
                 state.open_conversation = None;
                 state.messages.clear();
