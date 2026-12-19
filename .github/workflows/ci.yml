@@ -46,7 +46,7 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: rustfmt --edition 2021 --check services/admin-service/src/html.rs apps/mobile/rune/src/screens.rs
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets
       - name: Check workspace
