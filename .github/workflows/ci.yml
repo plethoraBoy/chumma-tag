@@ -34,6 +34,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/chummatag
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/chummatag
       CARGO_TERM_COLOR: always
     steps:
