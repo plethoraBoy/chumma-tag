@@ -1,0 +1,793 @@
+//! Trust & safety handlers: blocks, reports, restrictions, appeals, settings
+//! and the internal moderation API used by the admin service.
+
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use chummatag_authentication::AuthUser;
+use chummatag_common::{ApiError, ApiResult};
+use chummatag_contracts::{
+    AppealListResponse, AppealRequest, AppealView, BlockCheckResponse, BlockRequest, BlockedUser,
+    BlockedUsersResponse, CreateRestrictionAdminRequest, EvidenceSubmitRequest, EvidenceSubmitted,
+    ModerationReport, MyReportView, MyReportsResponse, ReportAcknowledged, ReportRequest,
+    ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionListResponse, RestrictionView,
+    SafetySettings, UpdateSafetySettingsRequest,
+};
+
+use crate::AppState;
+
+pub const RESTRICTION_ACTIONS: &[&str] = &[
+    "warn",
+    "restrict_matching",
+    "restrict_messaging",
+    "suspend",
+    "ban",
+];
+
+fn validate_action(action: &str) -> ApiResult<()> {
+    if RESTRICTION_ACTIONS.contains(&action) {
+        Ok(())
+    } else {
+        Err(ApiError::unprocessable(format!(
+            "unknown restriction action '{action}'"
+        )))
+    }
+}
+
+type RestrictionRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
+fn restriction_from_row(row: RestrictionRow) -> RestrictionView {
+    RestrictionView {
+        id: row.0,
+        user_id: row.1,
+        action: row.2,
+        reason: row.3,
+        created_at: row.4,
+        expires_at: row.5,
+        revoked_at: row.6,
+    }
+}
+
+const RESTRICTION_SELECT: &str = "id, user_id, action, reason, created_at, expires_at, revoked_at";
+const ACTIVE_RESTRICTION: &str =
+    "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())";
+
+type AppealRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    String,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<Uuid>,
+);
+
+fn appeal_from_row(row: AppealRow) -> AppealView {
+    AppealView {
+        id: row.0,
+        restriction_id: row.1,
+        user_id: row.2,
+        explanation: row.3,
+        status: row.4,
+        created_at: row.5,
+        resolved_at: row.6,
+        resolver_id: row.7,
+    }
+}
+
+const APPEAL_SELECT: &str =
+    "id, restriction_id, user_id, explanation, status, created_at, resolved_at, resolver_id";
+
+// ---------------------------------------------------------------------------
+// Blocks
+// ---------------------------------------------------------------------------
+
+pub async fn block(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<BlockRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if body.user_id == user.user_id {
+        return Err(ApiError::unprocessable("you can't block yourself"));
+    }
+    if !chummatag_database::safety::account_is_active(&state.pool, body.user_id).await? {
+        return Err(ApiError::not_found("user not found"));
+    }
+    sqlx::query(
+        "INSERT INTO trust_safety.blocks (id, blocker_id, blocked_id)
+         VALUES ($1, $2, $3) ON CONFLICT (blocker_id, blocked_id) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(user.user_id)
+    .bind(body.user_id)
+    .execute(&state.pool)
+    .await?;
+
+    // Close any active match/conversation between the pair. This is
+    // best-effort: the block row itself already blocks discovery, matching
+    // and messaging, so a temporarily unreachable matching service only
+    // delays the conversation cleanup.
+    if let Some(matches) = &state.matches {
+        if let Err(err) = matches.close_between(user.user_id, body.user_id).await {
+            tracing::warn!(error = %err, "could not close matches after block");
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn unblock(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(blocked_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let result =
+        sqlx::query("DELETE FROM trust_safety.blocks WHERE blocker_id = $1 AND blocked_id = $2")
+            .bind(user.user_id)
+            .bind(blocked_id)
+            .execute(&state.pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::not_found("you haven't blocked that user"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn list_blocks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<BlockedUsersResponse>> {
+    let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT blocked_id, created_at FROM trust_safety.blocks
+         WHERE blocker_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let users = rows
+        .into_iter()
+        .map(|(user_id, blocked_at)| BlockedUser {
+            user_id,
+            blocked_at,
+        })
+        .collect();
+    Ok(Json(BlockedUsersResponse { users }))
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+pub async fn report(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<ReportRequest>,
+) -> ApiResult<Json<ReportAcknowledged>> {
+    if body.target_user_id == user.user_id {
+        return Err(ApiError::unprocessable("you can't report yourself"));
+    }
+    if let Some(details) = &body.details {
+        if details.chars().count() > 2000 {
+            return Err(ApiError::unprocessable(
+                "details are too long (2000 characters max)",
+            ));
+        }
+    }
+    let id = Uuid::now_v7();
+    let severity = body.category.severity();
+    sqlx::query(
+        "INSERT INTO trust_safety.reports
+            (id, reporter_id, target_user_id, conversation_id, category, details, severity)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(user.user_id)
+    .bind(body.target_user_id)
+    .bind(body.conversation_id)
+    .bind(body.category.as_str())
+    .bind(
+        body.details
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty()),
+    )
+    .bind(severity.as_str())
+    .execute(&state.pool)
+    .await?;
+    tracing::info!(report_id = %id, category = body.category.as_str(), severity = severity.as_str(), "report filed");
+    Ok(Json(ReportAcknowledged {
+        report_id: id,
+        status: "open".into(),
+    }))
+}
+
+/// The reporter's own report list: status only, never moderation notes or
+/// confidential evidence details.
+pub async fn my_reports(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<MyReportsResponse>> {
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, category, severity, status, created_at, resolved_at
+         FROM trust_safety.reports WHERE reporter_id = $1
+         ORDER BY created_at DESC LIMIT 50",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(MyReportsResponse {
+        reports: rows
+            .into_iter()
+            .map(|r| MyReportView {
+                id: r.0,
+                category: r.1,
+                severity: r.2,
+                status: r.3,
+                created_at: r.4,
+                resolved_at: r.5,
+            })
+            .collect(),
+    }))
+}
+
+const MAX_EVIDENCE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Attach evidence to the reporter's own report. The client has decrypted the
+/// selected messages locally and the user explicitly consented to sharing
+/// them; the server enforces both ownership and consent, hashes the bytes for
+/// integrity and records the first chain-of-custody event.
+pub async fn submit_evidence(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(report_id): Path<Uuid>,
+    Json(body): Json<EvidenceSubmitRequest>,
+) -> ApiResult<Json<EvidenceSubmitted>> {
+    if !body.consent_shared {
+        return Err(ApiError::unprocessable(
+            "you must confirm sharing this evidence with moderators",
+        ));
+    }
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM trust_safety.reports WHERE id = $1 AND reporter_id = $2)",
+    )
+    .bind(report_id)
+    .bind(user.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !owned {
+        return Err(ApiError::not_found("report not found"));
+    }
+    let extension = match body.mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "text/plain" => "txt",
+        _ => {
+            return Err(ApiError::unprocessable(
+                "evidence must be png, jpeg, webp or text",
+            ))
+        }
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body.data_base64.trim())
+        .map_err(|_| ApiError::bad_request("data_base64 is not valid base64"))?;
+    if bytes.is_empty() || bytes.len() > MAX_EVIDENCE_BYTES {
+        return Err(ApiError::unprocessable(
+            "evidence must be between 1 byte and 10 MB",
+        ));
+    }
+    let sha256 = hex::encode({
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes)
+    });
+    let dir = std::path::PathBuf::from(&state.settings.uploads_dir).join("evidence");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|err| ApiError::Internal(anyhow::Error::new(err)))?;
+    let filename = format!("{}.{}", Uuid::now_v7(), extension);
+    tokio::fs::write(dir.join(&filename), &bytes)
+        .await
+        .map_err(|err| ApiError::Internal(anyhow::Error::new(err)))?;
+    let storage_path = format!("evidence/{filename}");
+    let evidence_id = Uuid::now_v7();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO trust_safety.report_evidence
+            (id, report_id, submitted_by, mime, size_bytes, sha256, storage_path, consent_shared)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)",
+    )
+    .bind(evidence_id)
+    .bind(report_id)
+    .bind(user.user_id)
+    .bind(&body.mime)
+    .bind(bytes.len() as i64)
+    .bind(&sha256)
+    .bind(&storage_path)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO trust_safety.evidence_access_logs (id, evidence_id, actor_id, action)
+         VALUES ($1, $2, $3, 'submitted')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(evidence_id)
+    .bind(user.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(%evidence_id, %report_id, sha256 = %sha256, "evidence submitted with consent");
+    Ok(Json(EvidenceSubmitted {
+        evidence_id,
+        sha256,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Safety settings
+// ---------------------------------------------------------------------------
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<SafetySettings>> {
+    sqlx::query(
+        "INSERT INTO trust_safety.safety_settings (user_id) VALUES ($1) ON CONFLICT DO NOTHING",
+    )
+    .bind(user.user_id)
+    .execute(&state.pool)
+    .await?;
+    let row: (bool, bool, DateTime<Utc>) = sqlx::query_as(
+        "SELECT require_mutual_interests, paused_matching, updated_at
+         FROM trust_safety.safety_settings WHERE user_id = $1",
+    )
+    .bind(user.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(SafetySettings {
+        user_id: user.user_id,
+        require_mutual_interests: row.0,
+        paused_matching: row.1,
+        updated_at: row.2,
+    }))
+}
+
+pub async fn update_settings(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<UpdateSafetySettingsRequest>,
+) -> ApiResult<Json<SafetySettings>> {
+    if body.require_mutual_interests.is_none() && body.paused_matching.is_none() {
+        return Err(ApiError::unprocessable("nothing to update"));
+    }
+    let row: (bool, bool, DateTime<Utc>) = sqlx::query_as(
+        "INSERT INTO trust_safety.safety_settings
+            (user_id, require_mutual_interests, paused_matching)
+         VALUES ($1, COALESCE($2::boolean, FALSE), COALESCE($3::boolean, FALSE))
+         ON CONFLICT (user_id) DO UPDATE SET
+            require_mutual_interests =
+                COALESCE($2::boolean, trust_safety.safety_settings.require_mutual_interests),
+            paused_matching =
+                COALESCE($3::boolean, trust_safety.safety_settings.paused_matching),
+            updated_at = now()
+         RETURNING require_mutual_interests, paused_matching, updated_at",
+    )
+    .bind(user.user_id)
+    .bind(body.require_mutual_interests)
+    .bind(body.paused_matching)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(SafetySettings {
+        user_id: user.user_id,
+        require_mutual_interests: row.0,
+        paused_matching: row.1,
+        updated_at: row.2,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Restrictions and appeals (user-facing)
+// ---------------------------------------------------------------------------
+
+pub async fn my_restrictions(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<RestrictionListResponse>> {
+    let rows: Vec<RestrictionRow> = sqlx::query_as(&format!(
+        "SELECT {RESTRICTION_SELECT} FROM trust_safety.restrictions
+         WHERE user_id = $1 AND {ACTIVE_RESTRICTION} ORDER BY created_at DESC"
+    ))
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(RestrictionListResponse {
+        restrictions: rows.into_iter().map(restriction_from_row).collect(),
+    }))
+}
+
+pub async fn my_appeals(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<AppealListResponse>> {
+    let rows: Vec<AppealRow> = sqlx::query_as(&format!(
+        "SELECT {APPEAL_SELECT} FROM trust_safety.appeals
+         WHERE user_id = $1 ORDER BY created_at DESC"
+    ))
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(AppealListResponse {
+        appeals: rows.into_iter().map(appeal_from_row).collect(),
+    }))
+}
+
+pub async fn appeal(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<AppealRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let explanation = body.explanation.trim();
+    if explanation.is_empty() || explanation.chars().count() > 4000 {
+        return Err(ApiError::unprocessable(
+            "explanation must be between 1 and 4000 characters",
+        ));
+    }
+    let owner: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT user_id FROM trust_safety.restrictions
+         WHERE id = $1 AND {ACTIVE_RESTRICTION}"
+    ))
+    .bind(body.restriction_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if owner != Some(user.user_id) {
+        return Err(ApiError::not_found("restriction not found"));
+    }
+    let already_open: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM trust_safety.appeals
+         WHERE restriction_id = $1 AND status = 'open')",
+    )
+    .bind(body.restriction_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if already_open {
+        return Err(ApiError::conflict(
+            "you already have an open appeal for this restriction",
+        ));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO trust_safety.appeals (id, restriction_id, user_id, explanation)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(body.restriction_id)
+    .bind(user.user_id)
+    .bind(explanation)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "id": id, "status": "open" })))
+}
+
+// ---------------------------------------------------------------------------
+// Internal API (admin service)
+// ---------------------------------------------------------------------------
+
+pub async fn internal_block_check(
+    State(state): State<AppState>,
+    Path((a, b)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<BlockCheckResponse>> {
+    let blocked = chummatag_database::safety::blocks_between(&state.pool, a, b).await?;
+    Ok(Json(BlockCheckResponse { blocked }))
+}
+
+#[derive(Deserialize)]
+pub struct AdminListQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+pub async fn internal_list_reports(
+    State(state): State<AppState>,
+    Query(query): Query<AdminListQuery>,
+) -> ApiResult<Json<Vec<ModerationReport>>> {
+    let status = query.status.as_deref().unwrap_or("all");
+    if ![
+        "open",
+        "in_review",
+        "resolved",
+        "dismissed",
+        "escalated",
+        "all",
+    ]
+    .contains(&status)
+    {
+        return Err(ApiError::unprocessable("unknown report status filter"));
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let rows: Vec<(
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT id, reporter_id, target_user_id, category, details, status,
+                created_at, resolved_at, resolution, severity
+         FROM trust_safety.reports
+         WHERE $1 = 'all' OR status = $1
+         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
+                  WHEN 'medium' THEN 2 ELSE 3 END, created_at DESC
+         LIMIT $2",
+    )
+    .bind(status)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| ModerationReport {
+                id: r.0,
+                reporter_id: r.1,
+                target_user_id: r.2,
+                category: r.3,
+                details: r.4,
+                status: r.5,
+                created_at: r.6,
+                resolved_at: r.7,
+                resolution: r.8,
+                severity: r.9,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn internal_resolve_report(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ResolveReportAdminRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let status = match body.resolution.as_str() {
+        "dismissed" => "dismissed",
+        "action_taken" => "resolved",
+        "escalated" => "escalated",
+        other => {
+            return Err(ApiError::unprocessable(format!(
+                "unknown resolution '{other}' (use dismissed, action_taken or escalated)"
+            )))
+        }
+    };
+    if let Some(restriction) = &body.restriction {
+        validate_action(&restriction.action)?;
+        if restriction.reason.trim().is_empty() {
+            return Err(ApiError::unprocessable("a restriction needs a reason"));
+        }
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT status FROM trust_safety.reports WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(current) = current else {
+        return Err(ApiError::not_found("report not found"));
+    };
+    if matches!(current.as_str(), "resolved" | "dismissed") {
+        return Err(ApiError::conflict("this report is already resolved"));
+    }
+    sqlx::query(
+        "UPDATE trust_safety.reports
+         SET status = $2, resolution = $3, resolver_id = $4,
+             resolved_at = CASE WHEN $2 IN ('resolved','dismissed') THEN now() ELSE NULL END
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(body.notes.as_deref().unwrap_or(&body.resolution))
+    .bind(body.resolver_id)
+    .execute(&mut *tx)
+    .await?;
+    let mut restriction_id = None;
+    if let Some(restriction) = body.restriction {
+        let new_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO trust_safety.restrictions
+                (id, user_id, action, reason, created_by, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(new_id)
+        .bind(restriction.user_id)
+        .bind(&restriction.action)
+        .bind(restriction.reason.trim())
+        .bind(body.resolver_id)
+        .bind(restriction.expires_at)
+        .execute(&mut *tx)
+        .await?;
+        restriction_id = Some(new_id);
+    }
+    tx.commit().await?;
+    Ok(Json(json!({
+        "ok": true,
+        "status": status,
+        "restriction_id": restriction_id,
+    })))
+}
+
+pub async fn internal_create_restriction(
+    State(state): State<AppState>,
+    Json(body): Json<CreateRestrictionAdminRequest>,
+) -> ApiResult<Json<RestrictionView>> {
+    validate_action(&body.action)?;
+    if body.reason.trim().is_empty() {
+        return Err(ApiError::unprocessable("a restriction needs a reason"));
+    }
+    if !chummatag_database::safety::account_is_active(&state.pool, body.user_id).await? {
+        // Only refuse if the account does not exist at all; banned/deleted
+        // accounts are looked up explicitly below.
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM identity.users WHERE id = $1)")
+                .bind(body.user_id)
+                .fetch_one(&state.pool)
+                .await?;
+        if !exists {
+            return Err(ApiError::not_found("user not found"));
+        }
+    }
+    let row: RestrictionRow = sqlx::query_as(&format!(
+        "INSERT INTO trust_safety.restrictions
+            (id, user_id, action, reason, created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING {RESTRICTION_SELECT}"
+    ))
+    .bind(Uuid::now_v7())
+    .bind(body.user_id)
+    .bind(&body.action)
+    .bind(body.reason.trim())
+    .bind(body.created_by)
+    .bind(body.expires_at)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(restriction_from_row(row)))
+}
+
+pub async fn internal_user_restrictions(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<RestrictionListResponse>> {
+    let rows: Vec<RestrictionRow> = sqlx::query_as(&format!(
+        "SELECT {RESTRICTION_SELECT} FROM trust_safety.restrictions
+         WHERE user_id = $1 ORDER BY created_at DESC"
+    ))
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(RestrictionListResponse {
+        restrictions: rows.into_iter().map(restriction_from_row).collect(),
+    }))
+}
+
+pub async fn internal_list_appeals(
+    State(state): State<AppState>,
+    Query(query): Query<AdminListQuery>,
+) -> ApiResult<Json<AppealListResponse>> {
+    let status = query.status.as_deref().unwrap_or("open");
+    if !["open", "accepted", "rejected", "all"].contains(&status) {
+        return Err(ApiError::unprocessable("unknown appeal status filter"));
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let rows: Vec<AppealRow> = sqlx::query_as(&format!(
+        "SELECT {APPEAL_SELECT} FROM trust_safety.appeals
+         WHERE $1 = 'all' OR status = $1
+         ORDER BY created_at DESC LIMIT $2"
+    ))
+    .bind(status)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(AppealListResponse {
+        appeals: rows.into_iter().map(appeal_from_row).collect(),
+    }))
+}
+
+pub async fn internal_resolve_appeal(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ResolveAppealAdminRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !["accepted", "rejected"].contains(&body.status.as_str()) {
+        return Err(ApiError::unprocessable(
+            "status must be accepted or rejected",
+        ));
+    }
+    let mut tx = state.pool.begin().await?;
+    let row: Option<(String, Uuid)> = sqlx::query_as(
+        "SELECT status, restriction_id FROM trust_safety.appeals WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((current, restriction_id)) = row else {
+        return Err(ApiError::not_found("appeal not found"));
+    };
+    if current != "open" {
+        return Err(ApiError::conflict("this appeal is already resolved"));
+    }
+    sqlx::query(
+        "UPDATE trust_safety.appeals
+         SET status = $2, resolved_at = now(), resolver_id = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&body.status)
+    .bind(body.resolver_id)
+    .execute(&mut *tx)
+    .await?;
+    if body.status == "accepted" {
+        sqlx::query(
+            "UPDATE trust_safety.restrictions SET revoked_at = now()
+             WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(restriction_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "status": body.status })))
+}
+
+pub async fn internal_purge(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut tx = state.pool.begin().await?;
+    // Appeals cascade with the user's restrictions, but an appeal the user
+    // filed against someone else's restriction (impossible today) would not;
+    // deleting by user_id first keeps erasure complete either way.
+    sqlx::query("DELETE FROM trust_safety.appeals WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.restrictions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.reports WHERE reporter_id = $1 OR target_user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.blocks WHERE blocker_id = $1 OR blocked_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.safety_settings WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}

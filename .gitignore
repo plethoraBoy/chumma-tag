@@ -1,0 +1,14 @@
+/target
+**/target
+.env
+.env.*
+!.env.example
+data/
+uploads/
+*.log
+*.png
+!docs/**/*.png
+apps/mobile/android/local.properties
+apps/mobile/android/app/build/
+apps/mobile/rune/android-build/
+.DS_Store

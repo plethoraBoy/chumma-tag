@@ -1,0 +1,195 @@
+//! ChummaTag mobile app: consent-first proximity discovery, anonymous
+//! encounter cards, mutual-Tag matching and private chat.
+//!
+//! Every pixel is Rune; the app talks to the Axum backend through the API
+//! gateway. Network work runs on Rune's worker pool through `Latest`, so the
+//! UI thread never blocks.
+
+#![forbid(unsafe_code)]
+
+pub mod api;
+pub mod backup;
+pub mod ble;
+pub mod crypto;
+pub mod models;
+pub mod screens;
+pub mod state;
+pub mod storage;
+pub mod ui;
+
+use rune::{App, AppSpec, Key, KeyEvent, Tx};
+
+pub use state::State;
+
+/// Pure in-app back navigation; returns true when it handled the gesture.
+pub fn nav_back(state: &mut State) -> bool {
+    if state.screen == state::Screen::Emergency {
+        state.screen = state::Screen::Main;
+        true
+    } else if state.open_conversation.is_some() {
+        state.open_conversation = None;
+        state.messages.clear();
+        state.show_safety = false;
+        true
+    } else if state.screen == state::Screen::Main && state.tab != state::Tab::Discover {
+        state.tab = state::Tab::Discover;
+        true
+    } else {
+        false
+    }
+}
+
+/// Android Back (mapped to Escape) walks the in-app navigation stack before
+/// it leaves the app.
+pub fn back(state: &mut State, key: &KeyEvent, _tx: &mut Tx) -> bool {
+    if !matches!(key.key, Key::Escape) {
+        return false;
+    }
+    nav_back(state)
+}
+
+static INTER_FONT: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+static DISPLAY_FONT: &[u8] = include_bytes!("../assets/fonts/BricolageGrotesque.ttf");
+static FONTS: &[&[u8]] = &[INTER_FONT, DISPLAY_FONT];
+
+pub fn start() {
+    let mut spec = AppSpec::new("ChummaTag", (390.0, 844.0), State::default, screens::view);
+    spec.fonts = FONTS;
+    spec.families = ("Inter", "ui-monospace");
+    spec.setup = Some(|state: &mut State, waker| {
+        state.latest.set_waker(waker.clone());
+        state.registration.set_waker(waker.clone());
+        state.persistence.set_waker(waker.clone());
+        state.media.set_waker(waker.clone());
+        state.image_waker = Some(waker);
+        state.load_device();
+    });
+    spec.poll = Some(state::poll);
+    spec.on_key = Some(back);
+    App::new(spec).run();
+}
+
+rune::android_main!(start);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use state::{Screen, Tab};
+
+    fn runtime(state: State) -> Runtime<State> {
+        Runtime::new(state, screens::view, (360.0, 800.0), Env::new(true, 3.0))
+    }
+
+    #[test]
+    fn sign_in_screen_renders_phone_entry() {
+        let mut rt = runtime(State::default());
+        rt.frame(0.0);
+        assert!(rt.find("phone").is_some(), "phone field is visible");
+        assert!(
+            rt.find("send-code").is_some(),
+            "send-code button is visible"
+        );
+        assert!(
+            rt.find("base-url").is_some(),
+            "the dev server field is visible"
+        );
+    }
+
+    #[test]
+    fn discover_card_offers_tag_and_skip() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        state.discovering = true;
+        state.cards = vec![models::EncounterCard {
+            card_id: uuid::Uuid::new_v4(),
+            pair_id: uuid::Uuid::new_v4(),
+            shared_interests: vec!["Coffee".into()],
+            shared_languages: vec![],
+        }];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("tag").is_some());
+        assert!(rt.find("skip").is_some());
+        assert!(rt.find("stop-session").is_some());
+        assert!(rt.find("tab-Profile").is_some());
+    }
+
+    #[test]
+    fn consent_screen_is_shown_before_discovery_starts() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("start-session").is_some(), "explicit start button");
+        assert!(rt.find("tag").is_none(), "no cards before a session exists");
+    }
+
+    #[test]
+    fn match_list_shows_revealed_peer() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Matches;
+        state.matches = vec![models::MatchSummary {
+            id: uuid::Uuid::new_v4(),
+            matched_at: chrono::Utc::now(),
+            status: "active".into(),
+            peer: models::RevealedProfile {
+                user_id: uuid::Uuid::new_v4(),
+                display_name: "Kai".into(),
+                bio: "Live music fan".into(),
+                avatar_url: None,
+                interests: vec!["Music".into()],
+            },
+        }];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("tab-Matches").is_some());
+    }
+
+    #[test]
+    fn profile_tab_shows_the_encryption_backup_controls() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Profile;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("backup-passphrase").is_some());
+        assert!(rt.find("export-backup").is_some());
+        assert!(rt.find("restore-backup").is_some());
+    }
+
+    #[test]
+    fn back_closes_a_conversation_before_leaving_the_tab() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Chats;
+        state.open_conversation = Some(uuid::Uuid::new_v4());
+        state.messages = vec![models::Message {
+            id: uuid::Uuid::new_v4(),
+            conversation_id: uuid::Uuid::new_v4(),
+            sender_id: uuid::Uuid::new_v4(),
+            kind: "text".into(),
+            body: "hello".into(),
+            created_at: chrono::Utc::now(),
+            read_at: None,
+            ciphertext: None,
+            message_type: None,
+            sender_device_id: None,
+            envelopes: Vec::new(),
+            attachment_id: None,
+            attachment_url: None,
+        }];
+
+        assert!(nav_back(&mut state), "back closes the open conversation");
+        assert!(state.open_conversation.is_none());
+        assert!(state.messages.is_empty());
+        assert_eq!(state.tab, Tab::Chats, "still on the chats tab");
+
+        assert!(nav_back(&mut state), "back returns to Discover");
+        assert_eq!(state.tab, Tab::Discover);
+        assert!(!nav_back(&mut state), "back on Discover is left to the OS");
+    }
+}

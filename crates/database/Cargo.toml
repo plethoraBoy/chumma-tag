@@ -1,0 +1,15 @@
+[package]
+name = "chummatag-database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chummatag-config.workspace = true
+chummatag-observability.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true

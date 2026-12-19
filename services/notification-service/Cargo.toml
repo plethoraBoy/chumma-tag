@@ -1,0 +1,39 @@
+[package]
+name = "chummatag-notification-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "chummatag_notification"
+
+[[bin]]
+name = "notification-service"
+path = "src/main.rs"
+
+[dependencies]
+chummatag-common.workspace = true
+chummatag-config.workspace = true
+chummatag-contracts.workspace = true
+chummatag-database.workspace = true
+chummatag-authentication.workspace = true
+chummatag-observability.workspace = true
+chummatag-test-utils.workspace = true
+axum.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+http.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+[dev-dependencies]
+tokio.workspace = true

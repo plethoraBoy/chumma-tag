@@ -1,0 +1,378 @@
+//! Admin console tests: hashed sessions, TOTP login with lockout, CSRF,
+//! RBAC and audit logging.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::extract::{Extension, Form, Path, State};
+use axum::http::{header, StatusCode};
+use chummatag_admin::backend::{AccountStatus, IdentityAdmin, ModerationApi};
+use chummatag_admin::bootstrap::{ensure_bootstrap_admin, DEV_MFA_SECRET};
+use chummatag_admin::handlers::{
+    login, resolve_report, set_account_status, LoginForm, ResolveReportForm, SetStatusForm,
+};
+use chummatag_admin::html::escape;
+use chummatag_admin::session::{self, AdminUser};
+use chummatag_admin::AppState;
+use chummatag_authentication::totp;
+use chummatag_common::ApiError;
+use chummatag_contracts::{
+    AdminRole, AppealView, CreateRestrictionAdminRequest, ModerationReport,
+    ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionView,
+};
+use chummatag_test_utils::TestDb;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Stubs
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct RecordingModeration {
+    resolved: Mutex<Vec<(Uuid, ResolveReportAdminRequest)>>,
+}
+
+#[async_trait]
+impl ModerationApi for RecordingModeration {
+    async fn list_reports(&self, _status: &str) -> Result<Vec<ModerationReport>, ApiError> {
+        Ok(vec![])
+    }
+    async fn resolve_report(
+        &self,
+        report_id: Uuid,
+        request: &ResolveReportAdminRequest,
+    ) -> Result<(), ApiError> {
+        self.resolved
+            .lock()
+            .unwrap()
+            .push((report_id, request.clone()));
+        Ok(())
+    }
+    async fn create_restriction(
+        &self,
+        _request: &CreateRestrictionAdminRequest,
+    ) -> Result<RestrictionView, ApiError> {
+        Err(ApiError::unavailable("not stubbed"))
+    }
+    async fn user_restrictions(&self, _user_id: Uuid) -> Result<Vec<RestrictionView>, ApiError> {
+        Ok(vec![])
+    }
+    async fn list_appeals(&self, _status: &str) -> Result<Vec<AppealView>, ApiError> {
+        Ok(vec![])
+    }
+    async fn resolve_appeal(
+        &self,
+        _appeal_id: Uuid,
+        _request: &ResolveAppealAdminRequest,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecordingIdentity {
+    statuses: Mutex<Vec<(Uuid, String)>>,
+}
+
+#[async_trait]
+impl IdentityAdmin for RecordingIdentity {
+    async fn account_status(&self, _user_id: Uuid) -> Result<AccountStatus, ApiError> {
+        Ok(AccountStatus {
+            status: "active".into(),
+            adult_verified: true,
+        })
+    }
+    async fn set_status(
+        &self,
+        user_id: Uuid,
+        status: &str,
+        _reason: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.statuses
+            .lock()
+            .unwrap()
+            .push((user_id, status.to_string()));
+        Ok(())
+    }
+}
+
+async fn setup() -> Option<(TestDb, AppState)> {
+    if !chummatag_test_utils::db_available().await {
+        return None;
+    }
+    let db = TestDb::create().await.expect("test database");
+    let settings = chummatag_config::Settings::load().expect("settings");
+    ensure_bootstrap_admin(&db.pool, &settings)
+        .await
+        .expect("bootstrap admin");
+    let state = AppState {
+        pool: db.pool.clone(),
+        settings: Arc::new(settings),
+        moderation: None,
+        identity: None,
+    };
+    Some((db, state))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn login_form(password: &str) -> LoginForm {
+    LoginForm {
+        email: "admin@chummatag.local".into(),
+        password: password.into(),
+        mfa_code: totp::code_at(DEV_MFA_SECRET, now_secs()).unwrap(),
+    }
+}
+
+fn admin(role: AdminRole, csrf: &str) -> AdminUser {
+    AdminUser {
+        admin_id: Uuid::new_v4(),
+        email: "mod@chummatag.local".into(),
+        display_name: "Mod".into(),
+        role,
+        csrf: csrf.into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn session_tokens_are_hashed_and_csrf_is_derived() {
+    let Some((db, state)) = setup().await else {
+        return;
+    };
+    let admin_id: Uuid = sqlx::query_scalar("SELECT id FROM platform.admin_accounts LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    let (token, cookie) = session::create_session(&state.pool, admin_id, false)
+        .await
+        .unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    assert!(
+        !cookie.contains("Secure"),
+        "no Secure flag outside production"
+    );
+
+    let stored: String =
+        sqlx::query_scalar("SELECT token_hash FROM platform.admin_sessions LIMIT 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_ne!(stored, token, "the raw token must never be stored");
+    assert_eq!(stored, session::hash_token(&token));
+
+    let loaded = session::load(&state.pool, &token)
+        .await
+        .unwrap()
+        .expect("valid session");
+    assert_eq!(loaded.role, AdminRole::SuperAdmin);
+    assert_eq!(loaded.csrf, session::csrf_for(&token));
+
+    // Revoked sessions stop resolving.
+    session::revoke_session(&state.pool, &token).await.unwrap();
+    assert!(session::load(&state.pool, &token).await.unwrap().is_none());
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_needs_password_and_totp_and_locks_out_after_failures() {
+    let Some((db, state)) = setup().await else {
+        return;
+    };
+
+    let response = login(
+        State(state.clone()),
+        Form(LoginForm {
+            email: "admin@chummatag.local".into(),
+            password: "wrong-password".into(),
+            mfa_code: totp::code_at(DEV_MFA_SECRET, now_secs()).unwrap(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // A bad TOTP fails even with the right password.
+    let response = login(
+        State(state.clone()),
+        Form(LoginForm {
+            email: "admin@chummatag.local".into(),
+            password: "ChangeMe-Admin-1!".into(),
+            mfa_code: "000000".into(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // Four more failures lock the account, even for a correct login.
+    for _ in 0..3 {
+        let _ = login(
+            State(state.clone()),
+            Form(LoginForm {
+                email: "admin@chummatag.local".into(),
+                password: "wrong-password".into(),
+                mfa_code: totp::code_at(DEV_MFA_SECRET, now_secs()).unwrap(),
+            }),
+        )
+        .await;
+    }
+    let locked = login(State(state.clone()), Form(login_form("ChangeMe-Admin-1!"))).await;
+    assert_eq!(locked.status(), StatusCode::UNAUTHORIZED);
+    assert!(locked.headers().get(header::SET_COOKIE).is_none());
+
+    // Clear the lock as an operator would, then a correct login succeeds.
+    sqlx::query("UPDATE platform.admin_accounts SET locked_until = NULL, failed_attempts = 0")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let ok = login(State(state.clone()), Form(login_form("ChangeMe-Admin-1!"))).await;
+    assert_eq!(ok.status(), StatusCode::SEE_OTHER);
+    assert!(ok.headers().get(header::SET_COOKIE).is_some());
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.admin_sessions")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 1);
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn moderator_resolution_requires_csrf_and_writes_audit() {
+    let Some((db, mut state)) = setup().await else {
+        return;
+    };
+    let moderation = Arc::new(RecordingModeration::default());
+    state.moderation = Some(moderation.clone());
+    let report_id = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    let moderator = admin(AdminRole::Moderator, "correct-csrf");
+
+    // Wrong CSRF token is rejected before anything else happens.
+    let err = resolve_report(
+        State(state.clone()),
+        Extension(moderator.clone()),
+        Path(report_id),
+        Form(ResolveReportForm {
+            csrf: "forged".into(),
+            user_id: target,
+            resolution: "dismissed".into(),
+            notes: None,
+            restriction_action: None,
+            restriction_reason: None,
+            expires_at: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        chummatag_admin::handlers::AdminError::Page(StatusCode::FORBIDDEN, _)
+    ));
+    assert!(moderation.resolved.lock().unwrap().is_empty());
+
+    let response = resolve_report(
+        State(state.clone()),
+        Extension(moderator.clone()),
+        Path(report_id),
+        Form(ResolveReportForm {
+            csrf: "correct-csrf".into(),
+            user_id: target,
+            resolution: "action_taken".into(),
+            notes: Some("confirmed".into()),
+            restriction_action: Some("suspend".into()),
+            restriction_reason: Some("harassment".into()),
+            expires_at: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let recorded = moderation.resolved.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, report_id);
+    assert_eq!(recorded[0].1.resolver_id, moderator.admin_id);
+    let restriction = recorded[0].1.restriction.as_ref().expect("restriction");
+    assert_eq!(restriction.user_id, target);
+    assert_eq!(restriction.action, "suspend");
+    drop(recorded);
+
+    let audit: (String, String) = sqlx::query_as(
+        "SELECT action, actor_email FROM platform.audit_logs ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.0, "report.resolve");
+    assert_eq!(audit.1, moderator.email);
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn auditor_cannot_moderate_or_change_status() {
+    let Some((db, mut state)) = setup().await else {
+        return;
+    };
+    state.identity = Some(Arc::new(RecordingIdentity::default()));
+    let auditor = admin(AdminRole::Auditor, "csrf-value");
+
+    let err = resolve_report(
+        State(state.clone()),
+        Extension(auditor.clone()),
+        Path(Uuid::new_v4()),
+        Form(ResolveReportForm {
+            csrf: "csrf-value".into(),
+            user_id: Uuid::new_v4(),
+            resolution: "dismissed".into(),
+            notes: None,
+            restriction_action: None,
+            restriction_reason: None,
+            expires_at: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    // CSRF passes (it matches), but RBAC rejects before the API is used.
+    assert!(matches!(
+        err,
+        chummatag_admin::handlers::AdminError::Page(StatusCode::FORBIDDEN, _)
+    ));
+
+    let err = set_account_status(
+        State(state.clone()),
+        Extension(auditor),
+        Path(Uuid::new_v4()),
+        Form(SetStatusForm {
+            csrf: "csrf-value".into(),
+            status: "banned".into(),
+            reason: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        chummatag_admin::handlers::AdminError::Page(StatusCode::FORBIDDEN, _)
+    ));
+
+    db.drop().await.unwrap();
+}
+
+#[test]
+fn html_escaping_neutralizes_injection() {
+    assert_eq!(
+        escape(r#"<script>alert("x")</script> & 'quote'"#),
+        "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39;"
+    );
+}

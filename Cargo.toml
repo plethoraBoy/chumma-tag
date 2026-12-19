@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common",
+    "crates/config",
+    "crates/contracts",
+    "crates/database",
+    "crates/authentication",
+    "crates/observability",
+    "crates/platform-adapters",
+    "crates/test-utils",
+    "services/api-gateway",
+    "services/identity-service",
+    "services/profile-service",
+    "services/discovery-service",
+    "services/matching-service",
+    "services/chat-service",
+    "services/trust-safety-service",
+    "services/notification-service",
+    "services/admin-service",
+]
+exclude = ["apps/mobile/rune"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# --- internal crates -------------------------------------------------------
+chummatag-common = { path = "crates/common" }
+chummatag-config = { path = "crates/config" }
+chummatag-contracts = { path = "crates/contracts" }
+chummatag-database = { path = "crates/database" }
+chummatag-authentication = { path = "crates/authentication" }
+chummatag-observability = { path = "crates/observability" }
+chummatag-platform-adapters = { path = "crates/platform-adapters" }
+chummatag-test-utils = { path = "crates/test-utils" }
+
+# --- runtime ---------------------------------------------------------------
+axum = { version = "0.8", features = ["ws", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower-http = { version = "0.6", features = ["trace", "cors", "limit", "timeout", "request-id", "catch-panic", "fs"] }
+http = "1"
+
+# --- data ------------------------------------------------------------------
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "migrate",
+    "macros",
+    "json",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+jsonwebtoken = "9"
+argon2 = "0.5"
+sha2 = "0.10"
+hmac = "0.12"
+rand = "0.8"
+hex = "0.4"
+base64 = "0.22"
+
+# --- web client (gateway / internal calls) -----------------------------------
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# --- ops -------------------------------------------------------------------
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+dotenvy = "0.15"
+async-trait = "0.1"
+futures = "0.3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

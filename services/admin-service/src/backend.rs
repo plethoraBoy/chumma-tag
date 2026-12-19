@@ -1,0 +1,278 @@
+//! Cross-service clients used by the admin console.
+//!
+//! The admin service never touches another service's schema: moderation data
+//! comes from trust-safety and account status from identity, both through
+//! their internal APIs. The traits let tests run without those services.
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use chummatag_common::ApiError;
+use chummatag_contracts::{
+    AppealView, CreateRestrictionAdminRequest, ModerationReport, ResolveAppealAdminRequest,
+    ResolveReportAdminRequest, RestrictionView,
+};
+
+/// What the console needs from the trust-safety service.
+#[async_trait]
+pub trait ModerationApi: Send + Sync {
+    async fn list_reports(&self, status: &str) -> Result<Vec<ModerationReport>, ApiError>;
+    async fn resolve_report(
+        &self,
+        report_id: Uuid,
+        request: &ResolveReportAdminRequest,
+    ) -> Result<(), ApiError>;
+    async fn create_restriction(
+        &self,
+        request: &CreateRestrictionAdminRequest,
+    ) -> Result<RestrictionView, ApiError>;
+    async fn user_restrictions(&self, user_id: Uuid) -> Result<Vec<RestrictionView>, ApiError>;
+    async fn list_appeals(&self, status: &str) -> Result<Vec<AppealView>, ApiError>;
+    async fn resolve_appeal(
+        &self,
+        appeal_id: Uuid,
+        request: &ResolveAppealAdminRequest,
+    ) -> Result<(), ApiError>;
+}
+
+/// What the console needs from the identity service.
+#[async_trait]
+pub trait IdentityAdmin: Send + Sync {
+    async fn account_status(&self, user_id: Uuid) -> Result<AccountStatus, ApiError>;
+    async fn set_status(
+        &self,
+        user_id: Uuid,
+        status: &str,
+        reason: Option<&str>,
+    ) -> Result<(), ApiError>;
+}
+
+/// Small view of the identity account state shown on the user page.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AccountStatus {
+    pub status: String,
+    #[serde(default)]
+    pub adult_verified: bool,
+}
+
+// ---------------------------------------------------------------------------
+// HTTP implementations
+// ---------------------------------------------------------------------------
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("http client")
+}
+
+async fn expect_ok(resp: reqwest::Response, what: &str) -> Result<reqwest::Response, ApiError> {
+    let status = resp.status();
+    if status.is_success() {
+        Ok(resp)
+    } else if status == reqwest::StatusCode::NOT_FOUND {
+        Err(ApiError::not_found(format!("{what}: not found")))
+    } else {
+        Err(ApiError::unavailable(format!(
+            "{what}: upstream returned {status}"
+        )))
+    }
+}
+
+pub struct HttpModerationApi {
+    client: reqwest::Client,
+    base_url: String,
+    internal_token: String,
+}
+
+impl HttpModerationApi {
+    pub fn new(base_url: impl Into<String>, internal_token: impl Into<String>) -> Self {
+        Self {
+            client: client(),
+            base_url: base_url.into(),
+            internal_token: internal_token.into(),
+        }
+    }
+
+    pub fn from_env(internal_token: &str) -> Option<Self> {
+        std::env::var("TRUST_SAFETY_SERVICE_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|url| Self::new(url, internal_token))
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+}
+
+#[async_trait]
+impl ModerationApi for HttpModerationApi {
+    async fn list_reports(&self, status: &str) -> Result<Vec<ModerationReport>, ApiError> {
+        let resp = self
+            .client
+            .get(self.url("/internal/reports"))
+            .query(&[("status", status)])
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "reports")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("reports: bad body: {e}")))
+    }
+
+    async fn resolve_report(
+        &self,
+        report_id: Uuid,
+        request: &ResolveReportAdminRequest,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .client
+            .post(self.url(&format!("/internal/reports/{report_id}/resolve")))
+            .header("x-internal-token", &self.internal_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "resolve report").await?;
+        Ok(())
+    }
+
+    async fn create_restriction(
+        &self,
+        request: &CreateRestrictionAdminRequest,
+    ) -> Result<RestrictionView, ApiError> {
+        let resp = self
+            .client
+            .post(self.url("/internal/restrictions"))
+            .header("x-internal-token", &self.internal_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "create restriction")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("restriction: bad body: {e}")))
+    }
+
+    async fn user_restrictions(&self, user_id: Uuid) -> Result<Vec<RestrictionView>, ApiError> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/internal/users/{user_id}/restrictions")))
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        let body: chummatag_contracts::RestrictionListResponse = expect_ok(resp, "restrictions")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("restrictions: bad body: {e}")))?;
+        Ok(body.restrictions)
+    }
+
+    async fn list_appeals(&self, status: &str) -> Result<Vec<AppealView>, ApiError> {
+        let resp = self
+            .client
+            .get(self.url("/internal/appeals"))
+            .query(&[("status", status)])
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        let body: chummatag_contracts::AppealListResponse = expect_ok(resp, "appeals")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("appeals: bad body: {e}")))?;
+        Ok(body.appeals)
+    }
+
+    async fn resolve_appeal(
+        &self,
+        appeal_id: Uuid,
+        request: &ResolveAppealAdminRequest,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .client
+            .post(self.url(&format!("/internal/appeals/{appeal_id}/resolve")))
+            .header("x-internal-token", &self.internal_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "resolve appeal").await?;
+        Ok(())
+    }
+}
+
+pub struct HttpIdentityAdmin {
+    client: reqwest::Client,
+    base_url: String,
+    internal_token: String,
+}
+
+impl HttpIdentityAdmin {
+    pub fn new(base_url: impl Into<String>, internal_token: impl Into<String>) -> Self {
+        Self {
+            client: client(),
+            base_url: base_url.into(),
+            internal_token: internal_token.into(),
+        }
+    }
+
+    pub fn from_env(internal_token: &str) -> Option<Self> {
+        std::env::var("IDENTITY_SERVICE_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|url| Self::new(url, internal_token))
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+}
+
+#[async_trait]
+impl IdentityAdmin for HttpIdentityAdmin {
+    async fn account_status(&self, user_id: Uuid) -> Result<AccountStatus, ApiError> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/internal/users/{user_id}/status")))
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("identity unreachable: {e}")))?;
+        expect_ok(resp, "account status")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("account status: bad body: {e}")))
+    }
+
+    async fn set_status(
+        &self,
+        user_id: Uuid,
+        status: &str,
+        reason: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let resp = self
+            .client
+            .post(self.url(&format!("/internal/users/{user_id}/status")))
+            .header("x-internal-token", &self.internal_token)
+            .json(&chummatag_contracts::InternalSetStatusRequest {
+                status: status.to_string(),
+                reason: reason.map(str::to_string),
+            })
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("identity unreachable: {e}")))?;
+        expect_ok(resp, "set account status").await?;
+        Ok(())
+    }
+}

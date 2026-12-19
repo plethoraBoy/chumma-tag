@@ -1,0 +1,28 @@
+[package]
+name = "chummatag-authentication"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chummatag-common.workspace = true
+chummatag-config.workspace = true
+axum.workspace = true
+http.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+argon2.workspace = true
+sha2.workspace = true
+sha1 = "0.10"
+hmac.workspace = true
+rand.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

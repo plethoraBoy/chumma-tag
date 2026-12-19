@@ -1,0 +1,42 @@
+[package]
+name = "chummatag-mobile"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "chummatag_mobile"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "chummatag-app"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned to the audited Rune revision. Never re-pin to a moving branch.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "6c45abd088ebae4649d0527bfba10c85974133b2", default-features = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+ureq = { version = "2", features = ["json"] }
+# End-to-end encryption primitives: Matrix's audited, Apache-2.0 Olm
+# implementation (X3DH-style triple DH + Double Ratchet). See docs/E2EE.md.
+vodozemac = "0.12"
+# Attachment encryption: ChaCha20-Poly1305 AEAD from the RustCrypto AEADs.
+chacha20poly1305 = "0.11"
+# Backup encryption: Argon2id passphrase key derivation (RFC 9106).
+argon2 = "0.5"
+base64 = "0.22"
+sha2 = "0.10"
+getrandom = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

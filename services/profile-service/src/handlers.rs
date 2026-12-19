@@ -1,0 +1,628 @@
+//! Profile handlers.
+
+use std::path::PathBuf;
+
+use axum::extract::{Path, State};
+use axum::Json;
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use uuid::Uuid;
+
+use chummatag_authentication::AuthUser;
+use chummatag_common::{ApiError, ApiResult};
+use chummatag_contracts::{
+    AvatarUploadRequest, AvatarUploadResponse, Badge, InterestCatalogResponse, InternalProfileView,
+    InternalSocialEvent, MyProfileResponse, OnboardingState, Preferences, Profile, Quest,
+    QuestProgress, SocialSummary, UpdatePreferencesRequest, UpdateProfileRequest, UserBadge,
+};
+
+use crate::catalog;
+use crate::AppState;
+
+const MAX_INTERESTS: usize = 10;
+const MAX_LANGUAGES: usize = 6;
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
+fn validate_display_name(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(ApiError::unprocessable(
+            "display name must be 1-40 characters",
+        ));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(ApiError::unprocessable(
+            "display name contains invalid characters",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn validate_bio(raw: &str) -> Result<String, ApiError> {
+    let bio = raw.trim();
+    if bio.chars().count() > 500 {
+        return Err(ApiError::unprocessable(
+            "bio must be at most 500 characters",
+        ));
+    }
+    Ok(bio.to_string())
+}
+
+fn validate_interests(list: &[String]) -> Result<Vec<String>, ApiError> {
+    if list.len() > MAX_INTERESTS {
+        return Err(ApiError::unprocessable(format!(
+            "pick at most {MAX_INTERESTS} interests"
+        )));
+    }
+    let mut out = Vec::new();
+    for item in list {
+        let id = item.trim().to_ascii_lowercase();
+        if !catalog::is_known_interest(&id) {
+            return Err(ApiError::unprocessable(format!(
+                "unknown interest '{item}'"
+            )));
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+fn validate_languages(list: &[String]) -> Result<Vec<String>, ApiError> {
+    if list.len() > MAX_LANGUAGES {
+        return Err(ApiError::unprocessable(format!(
+            "at most {MAX_LANGUAGES} languages"
+        )));
+    }
+    let mut out = Vec::new();
+    for item in list {
+        let lang = item.trim();
+        if lang.is_empty()
+            || lang.len() > 12
+            || !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(ApiError::unprocessable(format!(
+                "invalid language '{item}'"
+            )));
+        }
+        if !out.contains(&lang.to_string()) {
+            out.push(lang.to_string());
+        }
+    }
+    Ok(out)
+}
+
+async fn load_profile(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<Option<Profile>> {
+    let row: Option<(
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        String,
+        DateTime<Utc>,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT user_id, display_name, bio, avatar_url, visibility, created_at, updated_at
+             FROM profiles.profiles WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((user_id, display_name, bio, avatar_url, visibility, created_at, updated_at)) = row
+    else {
+        return Ok(None);
+    };
+    let interests: Vec<String> = sqlx::query_scalar(
+        "SELECT interest FROM profiles.profile_interests WHERE user_id = $1 ORDER BY interest",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    let languages: Vec<String> =
+        sqlx::query_scalar("SELECT languages FROM profiles.user_preferences WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default();
+    Ok(Some(Profile {
+        user_id,
+        display_name,
+        bio,
+        avatar_url,
+        interests,
+        languages,
+        visibility,
+        created_at,
+        updated_at,
+    }))
+}
+
+async fn load_preferences(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<Option<Preferences>> {
+    let row: Option<(
+        Uuid,
+        Vec<String>,
+        i32,
+        i32,
+        bool,
+        Vec<String>,
+        DateTime<Utc>,
+    )> = sqlx::query_as(
+        "SELECT user_id, looking_for, age_min, age_max, discoverable, languages, updated_at
+             FROM profiles.user_preferences WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(user_id, looking_for, age_min, age_max, discoverable, languages, updated_at)| {
+            Preferences {
+                user_id,
+                looking_for,
+                age_min,
+                age_max,
+                discoverable,
+                languages,
+                updated_at,
+            }
+        },
+    ))
+}
+
+pub async fn interest_catalog() -> Json<InterestCatalogResponse> {
+    Json(InterestCatalogResponse {
+        interests: catalog::interest_catalog(),
+    })
+}
+
+pub async fn get_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<MyProfileResponse>> {
+    let profile = load_profile(&state.pool, user.user_id).await?;
+    let preferences = load_preferences(&state.pool, user.user_id).await?;
+    let onboarding = OnboardingState {
+        needs_birthdate: false,
+        needs_profile: profile.is_none(),
+        needs_interests: profile
+            .as_ref()
+            .map(|p| p.interests.is_empty())
+            .unwrap_or(true),
+        needs_preferences: preferences.is_none(),
+    };
+    Ok(Json(MyProfileResponse {
+        profile,
+        preferences,
+        onboarding,
+    }))
+}
+
+pub async fn update_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<UpdateProfileRequest>,
+) -> ApiResult<Json<MyProfileResponse>> {
+    let mut tx = state.pool.begin().await?;
+
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profiles.profiles WHERE user_id = $1)")
+            .bind(user.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    if !exists {
+        let name = body.display_name.as_deref().ok_or_else(|| {
+            ApiError::unprocessable("display name is required to create a profile")
+        })?;
+        let name = validate_display_name(name)?;
+        sqlx::query("INSERT INTO profiles.profiles (user_id, display_name) VALUES ($1, $2)")
+            .bind(user.user_id)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    if let Some(name) = &body.display_name {
+        let name = validate_display_name(name)?;
+        sqlx::query(
+            "UPDATE profiles.profiles SET display_name = $1, updated_at = now() WHERE user_id = $2",
+        )
+        .bind(name)
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some(bio) = &body.bio {
+        let bio = validate_bio(bio)?;
+        sqlx::query("UPDATE profiles.profiles SET bio = $1, updated_at = now() WHERE user_id = $2")
+            .bind(bio)
+            .bind(user.user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(avatar) = &body.avatar_url {
+        sqlx::query(
+            "UPDATE profiles.profiles SET avatar_url = $1, updated_at = now() WHERE user_id = $2",
+        )
+        .bind(avatar)
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some(visibility) = &body.visibility {
+        if !matches!(visibility.as_str(), "visible" | "hidden") {
+            return Err(ApiError::unprocessable(
+                "visibility must be 'visible' or 'hidden'",
+            ));
+        }
+        sqlx::query(
+            "UPDATE profiles.profiles SET visibility = $1, updated_at = now() WHERE user_id = $2",
+        )
+        .bind(visibility)
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some(interests) = &body.interests {
+        let interests = validate_interests(interests)?;
+        sqlx::query("DELETE FROM profiles.profile_interests WHERE user_id = $1")
+            .bind(user.user_id)
+            .execute(&mut *tx)
+            .await?;
+        for interest in interests {
+            sqlx::query(
+                "INSERT INTO profiles.profile_interests (user_id, interest) VALUES ($1, $2)",
+            )
+            .bind(user.user_id)
+            .bind(interest)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    if let Some(languages) = &body.languages {
+        let languages = validate_languages(languages)?;
+        sqlx::query(
+            "INSERT INTO profiles.user_preferences (user_id, languages) VALUES ($1, $2)
+             ON CONFLICT (user_id) DO UPDATE SET languages = $2, updated_at = now()",
+        )
+        .bind(user.user_id)
+        .bind(&languages)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    get_me(State(state), user).await
+}
+
+pub async fn get_preferences(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Option<Preferences>>> {
+    Ok(Json(load_preferences(&state.pool, user.user_id).await?))
+}
+
+pub async fn update_preferences(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<UpdatePreferencesRequest>,
+) -> ApiResult<Json<Preferences>> {
+    if let Some(looking_for) = &body.looking_for {
+        if looking_for
+            .iter()
+            .any(|l| !catalog::LOOKING_FOR.contains(&l.as_str()))
+        {
+            return Err(ApiError::unprocessable("unknown looking_for option"));
+        }
+    }
+    if let Some(age_min) = body.age_min {
+        if !(18..=99).contains(&age_min) {
+            return Err(ApiError::unprocessable("age_min must be 18-99"));
+        }
+    }
+    if let Some(age_max) = body.age_max {
+        if !(18..=99).contains(&age_max) {
+            return Err(ApiError::unprocessable("age_max must be 18-99"));
+        }
+    }
+    let languages = match &body.languages {
+        Some(list) => Some(validate_languages(list)?),
+        None => None,
+    };
+
+    sqlx::query("INSERT INTO profiles.user_preferences (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
+    let updated: (
+        Uuid,
+        Vec<String>,
+        i32,
+        i32,
+        bool,
+        Vec<String>,
+        DateTime<Utc>,
+    ) = sqlx::query_as(
+        "UPDATE profiles.user_preferences SET
+            looking_for = COALESCE($2, looking_for),
+            age_min = COALESCE($3, age_min),
+            age_max = COALESCE($4, age_max),
+            discoverable = COALESCE($5, discoverable),
+            languages = COALESCE($6, languages),
+            updated_at = now()
+         WHERE user_id = $1
+         RETURNING user_id, looking_for, age_min, age_max, discoverable, languages, updated_at",
+    )
+    .bind(user.user_id)
+    .bind(body.looking_for)
+    .bind(body.age_min)
+    .bind(body.age_max)
+    .bind(body.discoverable)
+    .bind(languages)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|err| match &err {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23514") => {
+            ApiError::unprocessable("age_min must not exceed age_max")
+        }
+        _ => ApiError::from(err),
+    })?;
+    Ok(Json(Preferences {
+        user_id: updated.0,
+        looking_for: updated.1,
+        age_min: updated.2,
+        age_max: updated.3,
+        discoverable: updated.4,
+        languages: updated.5,
+        updated_at: updated.6,
+    }))
+}
+
+pub async fn upload_avatar(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<AvatarUploadRequest>,
+) -> ApiResult<Json<AvatarUploadResponse>> {
+    let ext = match body.mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => return Err(ApiError::unprocessable("avatar must be png, jpeg or webp")),
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body.data_base64.trim())
+        .map_err(|_| ApiError::bad_request("data_base64 is not valid base64"))?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return Err(ApiError::unprocessable(
+            "avatar must be between 1 byte and 2 MB",
+        ));
+    }
+
+    let dir = PathBuf::from(&state.settings.uploads_dir).join("avatars");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+    let filename = format!("{}-{}.{}", user.user_id, Utc::now().timestamp_millis(), ext);
+    tokio::fs::write(dir.join(&filename), &bytes)
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+
+    let url = format!("/media/avatars/{filename}");
+    sqlx::query(
+        "UPDATE profiles.profiles SET avatar_url = $1, updated_at = now() WHERE user_id = $2",
+    )
+    .bind(&url)
+    .bind(user.user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(AvatarUploadResponse { avatar_url: url }))
+}
+
+pub async fn social_summary(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<SocialSummary>> {
+    let rows: Vec<(String, String, String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT b.id, b.name, b.description, b.icon, ub.awarded_at
+         FROM profiles.user_badges ub JOIN profiles.badges b ON b.id = ub.badge_id
+         WHERE ub.user_id = $1 ORDER BY ub.awarded_at DESC",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let badges = rows
+        .into_iter()
+        .map(|(id, name, description, icon, awarded_at)| UserBadge {
+            badge: Badge {
+                id,
+                name,
+                description,
+                icon,
+            },
+            awarded_at,
+        })
+        .collect();
+
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        Option<String>,
+        i32,
+        i32,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT q.id, q.name, q.description, q.reward_badge, q.target,
+                    COALESCE(qc.progress, 0), qc.completed_at
+             FROM profiles.quests q
+             LEFT JOIN profiles.quest_completions qc ON qc.quest_id = q.id AND qc.user_id = $1
+             ORDER BY q.id",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let quests = rows
+        .into_iter()
+        .map(
+            |(id, name, description, reward_badge, target, progress, completed_at)| QuestProgress {
+                quest: Quest {
+                    id,
+                    name,
+                    description,
+                    reward_badge,
+                    target,
+                },
+                progress,
+                completed_at,
+            },
+        )
+        .collect();
+
+    let collectibles: Vec<String> = sqlx::query_scalar(
+        "SELECT collectible FROM profiles.user_collectibles WHERE user_id = $1 ORDER BY earned_at",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(SocialSummary {
+        badges,
+        quests,
+        collectibles,
+    }))
+}
+
+pub async fn delete_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    purge_user(&state, user.user_id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn purge_user(state: &AppState, user_id: Uuid) -> ApiResult<()> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM profiles.profiles WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM profiles.user_badges WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM profiles.quest_completions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM profiles.user_collectibles WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn internal_purge(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    purge_user(&state, user_id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn internal_profile(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<InternalProfileView>> {
+    let profile = load_profile(&state.pool, user_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("profile not found"))?;
+    // Hidden profiles reveal only the minimum after a mutual tag.
+    let hidden = profile.visibility == "hidden";
+    Ok(Json(InternalProfileView {
+        user_id: profile.user_id,
+        display_name: profile.display_name,
+        bio: if hidden { String::new() } else { profile.bio },
+        avatar_url: if hidden { None } else { profile.avatar_url },
+        interests: profile.interests,
+        languages: profile.languages,
+        age: None, // birthdate stays private in the identity schema
+    }))
+}
+
+pub async fn internal_social_event(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    Json(body): Json<InternalSocialEvent>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (badge, quest) = match body.event.as_str() {
+        "first_tag" => (Some("first-tag"), Some("first-tag")),
+        "first_match" => (Some("first-match"), Some("first-match")),
+        "conversation_reply" => (Some("first-friend"), None),
+        "good_neighbor" => (Some("good-neighbor"), None),
+        other => {
+            return Err(ApiError::unprocessable(format!(
+                "unknown social event '{other}'"
+            )))
+        }
+    };
+    if let Some(badge) = badge {
+        sqlx::query(
+            "INSERT INTO profiles.user_badges (user_id, badge_id) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(badge)
+        .execute(&state.pool)
+        .await?;
+    }
+    if let Some(quest_id) = quest {
+        progress_quest(&state.pool, user_id, quest_id).await?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn progress_quest(pool: &sqlx::PgPool, user_id: Uuid, quest_id: &str) -> ApiResult<()> {
+    let row: Option<(i32, i32, Option<String>)> = sqlx::query_as(
+        "SELECT q.target, COALESCE(qc.progress, 0), q.reward_badge
+         FROM profiles.quests q
+         LEFT JOIN profiles.quest_completions qc ON qc.quest_id = q.id AND qc.user_id = $1
+         WHERE q.id = $2",
+    )
+    .bind(user_id)
+    .bind(quest_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((target, progress, reward)) = row else {
+        return Ok(());
+    };
+    let new_progress = (progress + 1).min(target);
+    let completed = new_progress >= target;
+    sqlx::query(
+        "INSERT INTO profiles.quest_completions (user_id, quest_id, progress, completed_at)
+         VALUES ($1, $2, $3, CASE WHEN $4 THEN now() END)
+         ON CONFLICT (user_id, quest_id) DO UPDATE
+         SET progress = $3, completed_at = COALESCE(profiles.quest_completions.completed_at,
+                                                   CASE WHEN $4 THEN now() END),
+             updated_at = now()",
+    )
+    .bind(user_id)
+    .bind(quest_id)
+    .bind(new_progress)
+    .bind(completed)
+    .execute(pool)
+    .await?;
+    if completed {
+        if let Some(reward) = reward {
+            sqlx::query(
+                "INSERT INTO profiles.user_badges (user_id, badge_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(user_id)
+            .bind(reward)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
