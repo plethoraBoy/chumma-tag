@@ -152,23 +152,23 @@ fn phone(state: &State, p: &Palette) -> El {
     bottom = bottom
         .child(
             row().w_full().gap(8.0).center_y()
-                .padding(6.0)
-                .radius(999.0)
-                .fill(p.brand.alpha(0.18))
-                .border(1.0, p.border_strong)
+                .padding(5.0)
+                .radius(18.0)
+                .fill(p.surface)
+                .border(1.0, p.border)
                 .child(
                     ui::field(&state.phone, "phone", "Phone number", "+1 555 010 9999", p)
                         .grow(1.0)
                         .h(52.0)
-                        .radius(999.0)
+                        .radius(14.0)
                         .on_edit(|s: &mut State| &mut s.phone)
                         .on_submit(|s: &mut State, _| submit_phone(s)),
                 )
                 .child(
                     ui::pressable(
-                        el().key("send-code").label("Send code").w(52.0).h(52.0).center().radius(999.0)
+                        el().key("send-code").label("Send code").w(52.0).h(52.0).center().radius(14.0)
                             .fill(p.brand)
-                            .child(icon(&ui::ICON_CHATS, 20.0).color(p.on_brand)),
+                            .child(icon(&ui::ICON_ARROW_RIGHT, 20.0).color(p.on_brand)),
                     )
                     .on_press(|s: &mut State| submit_phone(s)),
                 ),
@@ -180,22 +180,30 @@ fn phone(state: &State, p: &Palette) -> El {
     }
     col().w_full().h_full()
         .padding(24.0)
-        .gap(16.0)
+        .gap(18.0)
+        .child(row().w_full().child(ui::brand_row(p)))
         .child(
-            col().w_full().grow(1.0).center().gap(14.0)
+            col().w_full().grow(1.0).center().gap(13.0)
                 .child(
-                    el().w(96.0).h(96.0).radius(48.0).fill(p.brand)
-                        .shadow(20.0, 60.0, p.brand.alpha(0.45))
+                    el().w(88.0).h(88.0).radius(26.0).fill(p.brand)
+                        .shadow(14.0, 30.0, p.shadow)
                         .center()
                         .child(text("C").font(ui::DISPLAY).color(p.on_brand)),
                 )
+                .child(ui::eyebrow("REAL-WORLD CONNECTIONS", p))
                 .child(
-                    row().w_full().justify_center()
-                        .child(text("Meet people nearby.").font(ui::DISPLAY).color(p.text)),
+                    text("Meet people nearby.")
+                        .font(ui::DISPLAY)
+                        .color(p.text)
+                        .wrap()
+                        .w_full(),
                 )
                 .child(
-                    row().w_full().justify_center()
-                        .child(text("Anonymous until you both Tag.").font(ui::DISPLAY).color(p.brand)),
+                    ui::caption(
+                        "Anonymous until you both Tag. Your profile stays private until a mutual connection.",
+                        p,
+                    )
+                    .w_full(),
                 ),
         )
         .child(bottom)
