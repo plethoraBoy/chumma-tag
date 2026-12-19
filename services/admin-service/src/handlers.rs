@@ -126,7 +126,14 @@ fn parse_expiry(input: Option<String>) -> Result<Option<DateTime<Utc>>, AdminErr
     };
     let naive = NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M")
         .map_err(|_| AdminError::Page(StatusCode::BAD_REQUEST, "Invalid expiry date.".into()))?;
-    Ok(Some(Utc.from_utc_datetime(&naive)))
+    let expiry = Utc.from_utc_datetime(&naive);
+    if expiry <= Utc::now() {
+        return Err(AdminError::Page(
+            StatusCode::BAD_REQUEST,
+            "Expiry must be a future date and time in UTC.".into(),
+        ));
+    }
+    Ok(Some(expiry))
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +397,7 @@ fn report_row(admin: &AdminUser, report: &ModerationReport) -> String {
 <option value="ban">Ban</option>
 </select></div>
 <div><label>Restriction reason</label><input name="restriction_reason"></div>
-<div><label>Expires</label><input name="expires_at" type="datetime-local"></div>
+<div><label>Expires (UTC)</label><input name="expires_at" type="datetime-local"></div>
 </div>
 <button type="submit">Resolve report</button>
 </form>"#,
