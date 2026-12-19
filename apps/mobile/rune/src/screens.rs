@@ -880,11 +880,6 @@ fn matches(state: &State, p: &Palette) -> El {
     for m in &state.matches {
         let match_id = m.id;
         let peer_id = m.peer.user_id;
-        let conversation_id = state
-            .conversations
-            .iter()
-            .find(|conversation| conversation.peer.user_id == peer_id)
-            .map(|conversation| conversation.id);
         let mut card = ui::card(&format!("match-{match_id}"), p).child(
             row()
                 .w_full()
@@ -928,14 +923,10 @@ fn matches(state: &State, p: &Palette) -> El {
                             .grow(1.0)
                             .on_press(move |s: &mut State| {
                                 s.tab = Tab::Chats;
-                                if let Some(conversation_id) = conversation_id {
-                                    open_conversation(s, conversation_id);
-                                } else {
-                                    s.request(
-                                        Action::LoadConversations,
-                                        vec![PendingCall::get("/v1/chat/conversations")],
-                                    );
-                                }
+                                s.request(
+                                    Action::LoadConversationForPeer { peer_id },
+                                    vec![PendingCall::get("/v1/chat/conversations")],
+                                );
                             }),
                     )
                     .child(
