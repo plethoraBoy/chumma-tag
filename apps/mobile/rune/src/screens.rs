@@ -942,7 +942,7 @@ fn matches(state: &State, p: &Palette) -> El {
                         ui::danger_button("Unmatch", &format!("unmatch-{match_id}"), p)
                             .on_press(move |s: &mut State| {
                                 s.request(
-                                    Action::LoadMatches,
+                                    Action::Unmatch { match_id, peer_id },
                                     vec![PendingCall::post(
                                         format!("/v1/matching/matches/{match_id}/unmatch"),
                                         json!({ "reason": "user_unmatched" }),
