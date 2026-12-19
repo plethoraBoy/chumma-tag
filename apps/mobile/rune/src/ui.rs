@@ -660,6 +660,12 @@ pub static ICON_CHATS: Icon = Icon {
     body: r#"<path d="M4.6 6.6C4.6 5.4 5.5 4.5 6.7 4.5H17.3C18.5 4.5 19.4 5.4 19.4 6.6V14.3C19.4 15.5 18.5 16.4 17.3 16.4H9.6L5.7 19.8V16.3C5 16 4.6 15.3 4.6 14.5Z" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round"/><circle cx="9" cy="10.4" r="1.05" fill="currentColor"/><circle cx="12.5" cy="10.4" r="1.05" fill="currentColor"/><circle cx="16" cy="10.4" r="1.05" fill="currentColor"/>"#,
 };
 
+pub static ICON_ARROW_RIGHT: Icon = Icon {
+    name: "ct-arrow-right",
+    view: 24.0,
+    body: r#"<path d="M5 12H19M12 5L19 12L12 19" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub static ICON_PROFILE: Icon = Icon {
     name: "ct-profile",
     view: 24.0,
