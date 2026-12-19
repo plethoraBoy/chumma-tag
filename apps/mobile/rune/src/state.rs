@@ -141,6 +141,9 @@ pub enum Action {
         peer_id: Uuid,
     },
     LoadConversations,
+    LoadConversationForPeer {
+        peer_id: Uuid,
+    },
     OpenConversation {
         id: Uuid,
         peer: Uuid,
@@ -1171,6 +1174,46 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
             if let Some(list) = parse::<ConversationListResponse>(&first.body) {
                 state.conversations = list.conversations;
             }
+        }
+        Action::LoadConversationForPeer { peer_id } => {
+            let Some(list) = parse::<ConversationListResponse>(&first.body) else {
+                state.error = Some("Could not load conversations. Try again.".into());
+                return;
+            };
+            state.conversations = list.conversations;
+            let Some(id) = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id)
+            else {
+                state.flash = Some(
+                    "Your match is ready. The chat is still being prepared; try again shortly."
+                        .into(),
+                );
+                return;
+            };
+
+            state.register_device();
+            let claim_bundle = !state.has_session_with(peer_id);
+            let mut calls = vec![
+                PendingCall::get(format!("/v1/chat/conversations/{id}/messages")),
+                PendingCall::get(format!("/v1/chat/users/{peer_id}/devices")),
+            ];
+            if claim_bundle {
+                calls.push(PendingCall::get(format!("/v1/chat/users/{peer_id}/bundle")));
+            }
+            calls.push(PendingCall::get(format!(
+                "/v1/chat/transparency/users/{peer_id}"
+            )));
+            state.request(
+                Action::OpenConversation {
+                    id,
+                    peer: peer_id,
+                    claim_bundle,
+                },
+                calls,
+            );
         }
         Action::OpenConversation {
             id,
