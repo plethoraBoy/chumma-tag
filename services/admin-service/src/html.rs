@@ -119,7 +119,13 @@ fn nav(admin: &AdminUser, title: &str) -> String {
     if admin.role == AdminRole::SuperAdmin {
         links.push_str(&nav_link(title, "Accounts", "/admin/accounts", "05", "Admin accounts"));
     }
-    let initial = admin.display_name.chars().next().unwrap_or('A').to_uppercase().to_string();
+    let initial = admin
+        .display_name
+        .chars()
+        .next()
+        .unwrap_or('A')
+        .to_uppercase()
+        .to_string();
     format!(
         r#"<header class="sidebar">
 <a class="brand-lockup" href="/admin" aria-label="ChummaTag Admin home">
@@ -142,20 +148,27 @@ fn nav(admin: &AdminUser, title: &str) -> String {
 
 pub fn page(title: &str, admin: &AdminUser, body: &str) -> Html<String> {
     Html(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0e15">
 <title>{title} · ChummaTag Admin</title><style>{STYLE}</style></head>
 <body class="admin-body"><a class="skip-link" href="#main-content">Skip to main content</a>
-{nav}<main id="main-content" tabindex="-1"><div class="page-shell">{body}</div></main></body></html>"#,
+{nav}<main id="main-content" tabindex="-1"><div class="page-shell">{body}</div></main></body></html>"##,
         nav = nav(admin, title), title = escape(title)
     ))
 }
 
 pub fn login_page(error: Option<&str>) -> Html<String> {
-    let error = error.map(|message| format!(r#"<div class="notice error" role="alert">{}</div>"#, escape(message))).unwrap_or_default();
+    let error = error
+        .map(|message| {
+            format!(
+                r#"<div class="notice error" role="alert">{}</div>"#,
+                escape(message)
+            )
+        })
+        .unwrap_or_default();
     Html(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0e15">
 <title>Sign in · ChummaTag Admin</title><style>{STYLE}</style></head>
@@ -181,7 +194,7 @@ pub fn login_page(error: Option<&str>) -> Html<String> {
   </form></div>
   <p class="login-note">Access is restricted to authorized ChummaTag staff. Every action is audited. Never share your password or one-time code.</p>
  </div></section>
-</main></body></html>"#
+</main></body></html>"##
     ))
 }
 
@@ -198,9 +211,14 @@ pub fn error_page(status: StatusCode, message: &str) -> Html<String> {
 }
 
 pub fn badge(status: &str) -> String {
-    let class = if status.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+    let class = if status
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
         status
-    } else { "neutral" };
+    } else {
+        "neutral"
+    };
     format!(r#"<span class="badge {class}">{text}</span>"#,
         class = escape(class), text = escape(&status.replace('_', " ")))
 }
