@@ -176,15 +176,7 @@ fn phone(state: &State, p: &Palette) -> El {
         .child(ui::micro("Developer", p))
         .child(server_field(state, p));
     col().w_full().h_full()
-        .radial_gradient(
-            [0.5, 1.05],
-            560.0,
-            [
-                (0.0, p.brand.alpha(0.85)),
-                (0.45, p.brand.alpha(0.35)),
-                (1.0, Color::TRANSPARENT),
-            ],
-        )
+        
         .padding(24.0)
         .gap(16.0)
         .child(
