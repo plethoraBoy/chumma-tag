@@ -140,6 +140,9 @@ pub enum Action {
         match_id: Uuid,
         peer_id: Uuid,
     },
+    BlockUser {
+        peer_id: Uuid,
+    },
     LoadConversations,
     LoadConversationForPeer {
         peer_id: Uuid,
@@ -1169,6 +1172,24 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                 state.show_safety = false;
             }
             state.flash = Some("Match removed. This conversation is being closed.".into());
+        }
+        Action::BlockUser { peer_id } => {
+            let conversation_id = state
+                .conversations
+                .iter()
+                .find(|conversation| conversation.peer.user_id == peer_id)
+                .map(|conversation| conversation.id);
+            state.matches.retain(|matched| matched.peer.user_id != peer_id);
+            state
+                .conversations
+                .retain(|conversation| conversation.peer.user_id != peer_id);
+            state.blocked.retain(|user| user.user_id != peer_id);
+            if conversation_id.is_some() && state.open_conversation == conversation_id {
+                state.open_conversation = None;
+                state.messages.clear();
+                state.show_safety = false;
+            }
+            state.flash = Some("User blocked. They have been removed from your chats.".into());
         }
         Action::LoadConversations => {
             if let Some(list) = parse::<ConversationListResponse>(&first.body) {
