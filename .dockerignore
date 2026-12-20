@@ -1,0 +1,9 @@
+target
+apps
+.git
+.github
+docs
+infrastructure
+emulator-out.log
+*.apk
+*.log

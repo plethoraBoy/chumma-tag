@@ -1,0 +1,39 @@
+# Builds every ChummaTag backend binary into one image. docker-compose.yml
+# picks which service runs with each container's `command`.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY services ./services
+COPY migrations ./migrations
+
+RUN cargo build --release \
+        --bin api-gateway \
+        --bin identity-service \
+        --bin profile-service \
+        --bin discovery-service \
+        --bin matching-service \
+        --bin chat-service \
+        --bin trust-safety-service \
+        --bin notification-service \
+        --bin admin-service \
+ && mkdir -p /out \
+ && cp target/release/api-gateway \
+       target/release/identity-service \
+       target/release/profile-service \
+       target/release/discovery-service \
+       target/release/matching-service \
+       target/release/chat-service \
+       target/release/trust-safety-service \
+       target/release/notification-service \
+       target/release/admin-service \
+       /out/
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out /usr/local/bin/
+WORKDIR /app
+CMD ["api-gateway"]
