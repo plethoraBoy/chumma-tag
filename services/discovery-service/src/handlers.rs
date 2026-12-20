@@ -9,6 +9,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
@@ -338,6 +339,90 @@ async fn profile_hints(state: &AppState, a: Uuid, b: Uuid) -> ProfileHints {
     }
 }
 
+/// One person's age and the range they chose to see, as peer services know
+/// them. Either value can be missing; a missing value never hides a card.
+#[derive(Clone, Copy, Default)]
+struct AgeWindow {
+    age: Option<i32>,
+    range: Option<(i32, i32)>,
+}
+
+/// Mutual age consent: I only see people inside my range, and only people
+/// whose range includes me see me.
+fn within_ranges(me: AgeWindow, peer: AgeWindow) -> bool {
+    let visible_to_me = match (peer.age, me.range) {
+        (Some(age), Some((min, max))) => (min..=max).contains(&age),
+        _ => true,
+    };
+    let visible_to_peer = match (me.age, peer.range) {
+        (Some(age), Some((min, max))) => (min..=max).contains(&age),
+        _ => true,
+    };
+    visible_to_me && visible_to_peer
+}
+
+/// GET an internal service endpoint with the shared service token.
+async fn internal_json(state: &AppState, url: &str) -> Option<serde_json::Value> {
+    reqwest::Client::new()
+        .get(url)
+        .header("x-internal-token", &state.settings.internal_service_token)
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()
+}
+
+/// Read one person's age (identity) and age range (profile). Unreachable
+/// services degrade to "no filter" rather than hiding every card.
+async fn age_window(state: &AppState, user: Uuid) -> AgeWindow {
+    let mut window = AgeWindow::default();
+    if let Ok(base) = std::env::var("PROFILE_SERVICE_URL") {
+        let url = format!("{base}/internal/preferences/{user}");
+        if let Some(body) = internal_json(state, &url).await {
+            if !body.is_null() {
+                let min = body
+                    .get("age_min")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(18);
+                let max = body
+                    .get("age_max")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(99);
+                window.range = Some((min as i32, max as i32));
+            }
+        }
+    }
+    if let Ok(base) = std::env::var("IDENTITY_SERVICE_URL") {
+        let url = format!("{base}/internal/users/{user}/status");
+        if let Some(body) = internal_json(state, &url).await {
+            window.age = body
+                .get("age")
+                .and_then(|value| value.as_i64())
+                .map(|age| age as i32);
+        }
+    }
+    window
+}
+
+/// Cached per request: a pair list repeats the same people.
+async fn person_window(
+    state: &AppState,
+    user: Uuid,
+    cache: &mut HashMap<Uuid, AgeWindow>,
+) -> AgeWindow {
+    if let Some(window) = cache.get(&user) {
+        return *window;
+    }
+    let window = age_window(state, user).await;
+    cache.insert(user, window);
+    window
+}
+
 async fn build_card(
     state: &AppState,
     pair_id: Uuid,
@@ -543,12 +628,22 @@ pub async fn crossed_paths(
     .await?;
 
     let mut cards = Vec::with_capacity(rows.len());
+    let mut windows = HashMap::new();
+    let me = if rows.is_empty() {
+        AgeWindow::default()
+    } else {
+        person_window(&state, user.user_id, &mut windows).await
+    };
     for (id, card_id, user_a, user_b, status, created_at, expires_at, _) in rows {
         let peer = if user_a == user.user_id {
             user_b
         } else {
             user_a
         };
+        // Age consent applies both ways, with the latest saved preferences.
+        if !within_ranges(me, person_window(&state, peer, &mut windows).await) {
+            continue;
+        }
         cards.push(
             build_card(
                 &state,
@@ -653,5 +748,37 @@ mod tests {
         let a = derive_token(&random_secret(), 42);
         let b = derive_token(&random_secret(), 42);
         assert_ne!(a, b);
+    }
+
+    fn window(age: Option<i32>, range: Option<(i32, i32)>) -> AgeWindow {
+        AgeWindow { age, range }
+    }
+
+    #[test]
+    fn age_ranges_filter_both_ways() {
+        // I am 30 and look for 25-35; they are 28 and look for 18-30.
+        assert!(within_ranges(
+            window(Some(30), Some((25, 35))),
+            window(Some(28), Some((18, 30)))
+        ));
+        // They are outside my range.
+        assert!(!within_ranges(
+            window(Some(30), Some((25, 35))),
+            window(Some(42), Some((18, 99)))
+        ));
+        // I am outside theirs, even though they fit mine.
+        assert!(!within_ranges(
+            window(Some(30), Some((25, 35))),
+            window(Some(28), Some((31, 40)))
+        ));
+        // Unknown ages or ranges never hide a card.
+        assert!(within_ranges(
+            window(None, Some((25, 35))),
+            window(Some(28), Some((18, 30)))
+        ));
+        assert!(within_ranges(
+            window(Some(30), None),
+            window(Some(42), Some((18, 99)))
+        ));
     }
 }

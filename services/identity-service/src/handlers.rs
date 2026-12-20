@@ -505,6 +505,8 @@ pub async fn internal_user_status(
         "status": status,
         "adult_verified": adult_verified,
         "birthdate": birthdate,
+        // The derived age, so peer services never have to interpret a birthdate.
+        "age": birthdate.map(|date| age_years(date, Utc::now().date_naive())),
     })))
 }
 

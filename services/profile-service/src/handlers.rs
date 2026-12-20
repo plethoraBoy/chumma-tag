@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -550,6 +550,57 @@ pub async fn internal_profile(
     }))
 }
 
+/// Internal: the discovery service reads a person's chosen age range so two
+/// people only see each other when each is inside the other's range.
+pub async fn internal_preferences(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<Option<Preferences>>> {
+    Ok(Json(load_preferences(&state.pool, user_id).await?))
+}
+
+/// Intersection of two lists, keeping the left list's order.
+fn shared_items(left: &[String], right: &[String]) -> Vec<String> {
+    left.iter()
+        .filter(|item| right.contains(item))
+        .cloned()
+        .collect()
+}
+
+/// Internal: shared interests and languages for an encounter card. These are
+/// intersections only, so they never identify either person.
+pub async fn internal_hints(
+    State(state): State<AppState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let users = query.get("users").map(String::as_str).unwrap_or_default();
+    let mut parts = users
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+        return Err(ApiError::bad_request(
+            "users must be two comma-separated ids",
+        ));
+    };
+    let (Ok(a), Ok(b)) = (Uuid::parse_str(a), Uuid::parse_str(b)) else {
+        return Err(ApiError::bad_request(
+            "users must be two comma-separated ids",
+        ));
+    };
+    let empty = json!({ "shared_interests": [], "shared_languages": [] });
+    let (Some(first), Some(second)) = (
+        load_profile(&state.pool, a).await?,
+        load_profile(&state.pool, b).await?,
+    ) else {
+        return Ok(Json(empty));
+    };
+    Ok(Json(json!({
+        "shared_interests": shared_items(&first.interests, &second.interests),
+        "shared_languages": shared_items(&first.languages, &second.languages),
+    })))
+}
+
 pub async fn internal_social_event(
     State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
@@ -625,4 +676,21 @@ async fn progress_quest(pool: &sqlx::PgPool, user_id: Uuid, quest_id: &str) -> A
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_items_keeps_the_left_order_and_drops_the_rest() {
+        let left = vec![
+            "Coffee".to_string(),
+            "Music".to_string(),
+            "Films".to_string(),
+        ];
+        let right = vec!["Films".to_string(), "Coffee".to_string()];
+        assert_eq!(shared_items(&left, &right), vec!["Coffee", "Films"]);
+        assert!(shared_items(&left, &[]).is_empty());
+    }
 }

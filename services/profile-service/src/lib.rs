@@ -41,9 +41,14 @@ pub fn router(state: AppState) -> Router {
 
     let internal_state = state.settings.internal_service_token.clone();
     let internal = Router::new()
+        .route("/internal/profiles/hints", get(handlers::internal_hints))
         .route(
             "/internal/profiles/{user_id}",
             get(handlers::internal_profile),
+        )
+        .route(
+            "/internal/preferences/{user_id}",
+            get(handlers::internal_preferences),
         )
         .route(
             "/internal/social/{user_id}/event",
