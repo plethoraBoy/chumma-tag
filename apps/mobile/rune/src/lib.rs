@@ -216,4 +216,79 @@ mod tests {
         assert_eq!(state.tab, Tab::Discover);
         assert!(!nav_back(&mut state), "back on Discover is left to the OS");
     }
+
+    #[test]
+    fn skip_shows_undo_and_undo_returns_the_card() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        state.discovering = true;
+        let pair = uuid::Uuid::new_v4();
+        state.cards = vec![models::EncounterCard {
+            card_id: uuid::Uuid::new_v4(),
+            pair_id: pair,
+            shared_interests: vec![],
+            shared_languages: vec![],
+        }];
+        state.skip_card(pair);
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("undo-skip").is_some(), "the undo row is visible");
+        assert!(rt.find("tag").is_none(), "the card is gone from the deck");
+    }
+
+    #[test]
+    fn undo_puts_the_skipped_card_back_on_screen() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        state.discovering = true;
+        let pair = uuid::Uuid::new_v4();
+        state.cards = vec![models::EncounterCard {
+            card_id: uuid::Uuid::new_v4(),
+            pair_id: pair,
+            shared_interests: vec![],
+            shared_languages: vec![],
+        }];
+        state.skip_card(pair);
+        state.undo_skip();
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("undo-skip").is_none(), "the undo row is gone");
+        assert!(rt.find("tag").is_some(), "the card is back");
+    }
+
+    #[test]
+    fn empty_chats_offers_the_next_step() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Chats;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("chats-empty-tags").is_some());
+    }
+
+    #[test]
+    fn conversation_row_renders_with_unread_meta() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Chats;
+        state.conversations = vec![models::ConversationSummary {
+            id: uuid::Uuid::new_v4(),
+            match_id: uuid::Uuid::new_v4(),
+            peer: models::PeerSummary {
+                user_id: uuid::Uuid::new_v4(),
+                display_name: "Kai".into(),
+                avatar_url: None,
+            },
+            updated_at: chrono::Utc::now(),
+            last_message: None,
+            unread_count: 2,
+            status: "active".into(),
+        }];
+        let key = format!("conversation-{}", state.conversations[0].id);
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find(&key).is_some());
+    }
 }

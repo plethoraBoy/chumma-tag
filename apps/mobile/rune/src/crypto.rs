@@ -97,8 +97,8 @@ pub fn safety_number(our_identity_key: &str, peer_identity_key: &str) -> String 
 
     let mut digits = String::with_capacity(60);
     while digits.len() < 60 {
-        for chunk in digest.chunks_exact(4) {
-            let value = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) % 100_000;
+        for chunk in digest.as_chunks::<4>().0 {
+            let value = u32::from_be_bytes(*chunk) % 100_000;
             digits.push_str(&format!("{value:05}"));
             if digits.len() == 60 {
                 break;

@@ -33,6 +33,12 @@ const MAX_CACHED_PLAINTEXTS: usize = 500;
 /// Same limit the chat service enforces on attachments.
 const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 
+/// How long a skipped card stays undoable before its decision is sent.
+const UNDO_WINDOW_SECONDS: f64 = 5.0;
+
+/// Past this horizontal travel (points), releasing a dragged card decides it.
+pub const SWIPE_COMMIT_POINTS: f32 = 64.0;
+
 /// Serializes credential-store writes and drops stale ones: a slow older save
 /// must never overwrite the newer state that finished first.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
@@ -50,9 +56,20 @@ pub struct DownloadItem {
 /// Outcome of blocking credential-store work done on the worker pool.
 #[derive(Debug)]
 pub enum PersistResult {
-    Loaded(Result<Option<StoredDevice>, String>),
+    Loaded(Box<Result<Option<StoredDevice>, String>>),
     Saved(Result<(), String>),
 }
+
+/// A Skip held back for a moment so it can be undone. Decisions cannot be
+/// changed once the server has them, so the request waits until the window
+/// closes, the next decision is made, or the tab changes.
+#[derive(Clone, Debug)]
+pub struct PendingSkip {
+    pub card: EncounterCard,
+    pub remaining: f64,
+}
+
+type MediaBatch = (Vec<DownloadItem>, Vec<Result<ApiResponse, String>>);
 
 fn default_credentials() -> Credentials {
     #[cfg(test)]
@@ -210,7 +227,7 @@ pub struct State {
     pub credentials: Credentials,
     pub persistence: Latest<PersistResult>,
     /// Attachment downloads (blocking media fetches) run in their own slot.
-    pub media: Latest<(Vec<DownloadItem>, Vec<Result<ApiResponse, String>>)>,
+    pub media: Latest<MediaBatch>,
     pub image_waker: Option<Waker>,
     pub image_cache: Option<ImageCache>,
     /// Message id -> decoded attachment image, ready to draw.
@@ -299,6 +316,10 @@ pub struct State {
     pub selected_interests: Vec<String>,
     pub discovering: bool,
     pub cards: Vec<EncounterCard>,
+    /// The last skipped card while it is still undoable.
+    pub pending_skip: Option<PendingSkip>,
+    /// Horizontal offset of the encounter card while it is dragged (points).
+    pub swipe_x: f32,
     pub matches: Vec<MatchSummary>,
     pub conversations: Vec<ConversationSummary>,
     pub open_conversation: Option<Uuid>,
@@ -377,6 +398,8 @@ impl Default for State {
             selected_interests: Vec::new(),
             discovering: false,
             cards: Vec::new(),
+            pending_skip: None,
+            swipe_x: 0.0,
             matches: Vec::new(),
             conversations: Vec::new(),
             open_conversation: None,
@@ -696,7 +719,7 @@ impl State {
     pub fn load_device(&mut self) {
         let credentials = self.credentials.clone();
         self.persistence.request((), move |_| {
-            PersistResult::Loaded(storage::load(&credentials))
+            PersistResult::Loaded(Box::new(storage::load(&credentials)))
         });
     }
 
@@ -1115,6 +1138,52 @@ impl State {
         );
     }
 
+    /// Skip the first card, but keep it undoable for a moment: the decision
+    /// is only sent when the window closes or another decision needs the slot.
+    pub fn skip_card(&mut self, pair_id: Uuid) {
+        let Some(index) = self.cards.iter().position(|card| card.pair_id == pair_id) else {
+            return;
+        };
+        let card = self.cards.remove(index);
+        // Only one Skip stays undoable: the previous one goes out now.
+        if self.pending_skip.is_some() {
+            self.flush_pending_skip();
+        }
+        self.pending_skip = Some(PendingSkip {
+            card,
+            remaining: UNDO_WINDOW_SECONDS,
+        });
+        self.swipe_x = 0.0;
+    }
+
+    /// Put the skipped card back at the front of the deck. Nothing was sent,
+    /// so this is a real undo, not a second decision.
+    pub fn undo_skip(&mut self) {
+        if let Some(pending) = self.pending_skip.take() {
+            self.cards.insert(0, pending.card);
+            self.swipe_x = 0.0;
+            self.flash = Some("Card restored.".into());
+        }
+    }
+
+    /// Send a Skip that was waiting for its undo window, if any.
+    pub fn flush_pending_skip(&mut self) {
+        let Some(pending) = self.pending_skip.take() else {
+            return;
+        };
+        let pair_id = pending.card.pair_id;
+        self.request(
+            Action::Decide {
+                pair_id,
+                tag: false,
+            },
+            vec![PendingCall::post(
+                format!("/v1/matching/pairs/{pair_id}/decision"),
+                json!({ "decision": "skip" }),
+            )],
+        );
+    }
+
     /// Open the age-range editor, prefilled from the last loaded preferences.
     pub fn begin_age_edit(&mut self) {
         self.editing_age = true;
@@ -1208,8 +1277,22 @@ impl State {
 
 /// Per-frame poll: apply finished network work. Returns true when the tree
 /// needs to be rebuilt.
-pub fn poll(state: &mut State, _dt: f64, _tx: &mut Tx) -> bool {
+pub fn poll(state: &mut State, dt: f64, _tx: &mut Tx) -> bool {
     let mut changed = false;
+    // Count down the undo window of a Skip; send it when it runs out and no
+    // other request occupies the single slot.
+    if let Some(pending) = &mut state.pending_skip {
+        pending.remaining -= dt;
+    }
+    if state
+        .pending_skip
+        .as_ref()
+        .is_some_and(|pending| pending.remaining <= 0.0)
+        && !state.busy
+    {
+        state.flush_pending_skip();
+        changed = true;
+    }
     if let Some((action, results)) = state.latest.take() {
         state.busy = false;
         apply(state, action, results);
@@ -1227,7 +1310,7 @@ pub fn poll(state: &mut State, _dt: f64, _tx: &mut Tx) -> bool {
         match result {
             PersistResult::Loaded(loaded) => {
                 state.keys_loaded = true;
-                match loaded {
+                match *loaded {
                     Ok(Some(stored)) => {
                         if let Err(err) = state.adopt_device(stored) {
                             // Never overwrite the identity of another account
@@ -1272,12 +1355,10 @@ fn apply_registration(state: &mut State, results: Vec<Result<ApiResponse, String
 
 fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, String>>) {
     // Carry refreshed tokens into the session first.
-    for result in &results {
-        if let Ok(response) = result {
-            if let Some(tokens) = &response.tokens {
-                if let Some(session) = &mut state.session {
-                    session.tokens = tokens.clone();
-                }
+    for response in results.iter().flatten() {
+        if let Some(tokens) = &response.tokens {
+            if let Some(session) = &mut state.session {
+                session.tokens = tokens.clone();
             }
         }
     }
@@ -1362,11 +1443,21 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
         Action::StopSession => {
             state.discovering = false;
             state.cards.clear();
+            // Stopping ends any undo window: the held Skip is dropped with the deck.
+            state.pending_skip = None;
+            state.swipe_x = 0.0;
             state.flash = Some("Discovery stopped.".into());
         }
         Action::LoadCards => {
             if let Some(paths) = parse::<CrossedPathsResponse>(&first.body) {
                 state.cards = paths.cards;
+            }
+            // A card waiting in the undo window is not on the server's deck
+            // yet: keep it out of the list so Undo never duplicates it.
+            if let Some(pending) = &state.pending_skip {
+                state
+                    .cards
+                    .retain(|card| card.pair_id != pending.card.pair_id);
             }
             // The same request carries the saved search preferences, so the
             // age range on Discover is never a guess.
@@ -1407,7 +1498,13 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
         }
         Action::Decide { pair_id, tag } => {
             state.cards.retain(|card| card.pair_id != pair_id);
-            if let Some(decision) = parse::<DecisionResponse>(&first.body) {
+            state.swipe_x = 0.0;
+            // The batch may carry an earlier held Skip first: this decision's
+            // own answer is the last one.
+            if let Some(decision) = responses
+                .last()
+                .and_then(|response| parse::<DecisionResponse>(&response.body))
+            {
                 match decision.status.as_str() {
                     "matched" => state.flash = Some("Mutual Tag! Say hi in Chats.".into()),
                     "waiting" if tag => {
@@ -1890,7 +1987,7 @@ fn verify_transparency(state: &mut State, peer: Uuid, body: &Value) -> Result<bo
 /// Hex string to base64, for the vodozemac verifier.
 fn hex_to_base64(hex: &str) -> Option<String> {
     let hex = hex.trim();
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..hex.len())
@@ -1938,6 +2035,29 @@ mod tests {
         let body = json!({ "error": { "code": "conflict", "message": "already done" } });
         assert_eq!(api_error_message(&body).as_deref(), Some("already done"));
         assert_eq!(api_error_message(&json!({})), None);
+    }
+
+    #[test]
+    fn skip_is_held_for_undo_and_undo_restores_the_card() {
+        let mut state = State::default();
+        let card = EncounterCard {
+            card_id: Uuid::new_v4(),
+            pair_id: Uuid::new_v4(),
+            shared_interests: vec![],
+            shared_languages: vec![],
+        };
+        let pair = card.pair_id;
+        state.cards = vec![card];
+        state.skip_card(pair);
+        assert!(state.cards.is_empty(), "the card leaves the deck at once");
+        assert!(
+            state.pending_skip.is_some(),
+            "the decision is held, not sent"
+        );
+        state.undo_skip();
+        assert_eq!(state.cards.len(), 1, "undo puts the card back");
+        assert_eq!(state.cards[0].pair_id, pair);
+        assert!(state.pending_skip.is_none());
     }
 
     fn response(body: Value) -> ApiResponse {

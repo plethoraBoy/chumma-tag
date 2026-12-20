@@ -143,7 +143,8 @@ pub fn palette(dark: bool) -> Palette {
             input: Color::srgb(0x141417),
             text: Color::srgb(0xF5F5F7),
             muted: Color::srgb(0x98989F),
-            faint: Color::srgb(0x6E6E76),
+            // Kept at 4.5:1 on the card surface: micro text is still text.
+            faint: Color::srgb(0x8A8A92),
             brand: Color::srgb(0xF5F5F7),
             on_brand: Color::srgb(0x0A0A0C),
             butter: Color::srgb(0xE9CA82),
@@ -171,7 +172,8 @@ pub fn palette(dark: bool) -> Palette {
             input: Color::srgb(0xF1F1F4),
             text: Color::srgb(0x0A0A0C),
             muted: Color::srgb(0x6E6E76),
-            faint: Color::srgb(0x8E8E95),
+            // Same 4.5:1 floor as the dark theme.
+            faint: Color::srgb(0x6B6B74),
             brand: Color::srgb(0x0A0A0C),
             on_brand: Color::srgb(0xFFFFFF),
             butter: Color::srgb(0xF0D798),
@@ -635,7 +637,8 @@ pub fn banner(message: &str, error: bool, p: &Palette) -> El {
     let (fill, ink) = if error {
         (p.coral_soft, p.coral)
     } else {
-        (p.mint_soft, if p.dark { p.text } else { p.mint })
+        // The dot carries the green; the message itself stays readable.
+        (p.mint_soft, p.text)
     };
     fade_in(
         rune::row()
@@ -781,7 +784,12 @@ pub fn switch_row_detail(
 
 /// Simple empty-state block.
 pub fn empty_state(title: &str, hint: &str, p: &Palette) -> El {
-    card("empty", p)
+    empty_state_action(title, hint, None, p)
+}
+
+/// Empty state with the one thing to do next, so it is never a dead end.
+pub fn empty_state_action(title: &str, hint: &str, action: Option<El>, p: &Palette) -> El {
+    let mut block = card("empty", p)
         .child(text(title.to_string()).font(SUBHEAD).color(p.text).wrap())
         .child(
             text(hint.to_string())
@@ -789,7 +797,11 @@ pub fn empty_state(title: &str, hint: &str, p: &Palette) -> El {
                 .color(p.muted)
                 .wrap()
                 .w_full(),
-        )
+        );
+    if let Some(action) = action {
+        block = block.child(action);
+    }
+    block
 }
 
 /// The same footprint as [`empty_state`] while a request is in flight, so a

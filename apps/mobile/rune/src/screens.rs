@@ -1,14 +1,16 @@
 //! Every screen of the app, rendered from [`State`].
 
 use rune::{
-    col, el, icon, row, text, Color, Cx, El, FileDialogOptions, LoopSpec, ScrollSpec, Spring,
-    SurfaceFit, TextEdit, Tx,
+    col, el, icon, row, text, Color, Cx, Drag, El, FileDialogOptions, LoopSpec, Phase, ScrollSpec,
+    Spring, SurfaceFit, TextEdit, Tx,
 };
 use serde_json::json;
 use uuid::Uuid;
 
+use chrono::Utc;
+
 use crate::api::PendingCall;
-use crate::state::{Action, Screen, State, Tab};
+use crate::state::{Action, Screen, State, Tab, SWIPE_COMMIT_POINTS};
 use crate::ui::{self, Palette};
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -94,10 +96,11 @@ fn lock_screen(state: &State, p: &Palette) -> El {
 fn notices(state: &State, p: &Palette) -> Option<El> {
     if let Some(error) = &state.error {
         Some(ui::banner(error, true, p))
-    } else if let Some(flash) = &state.flash {
-        Some(ui::banner(flash, false, p))
     } else {
-        None
+        state
+            .flash
+            .as_ref()
+            .map(|flash| ui::banner(flash, false, p))
     }
 }
 
@@ -607,6 +610,7 @@ fn tab_bar(state: &State, p: &Palette) -> El {
                         .role("button")
                         .label(tab.label()),
                 )
+                .a11y_selected(active)
                 .on_press(move |s: &mut State| s.switch_tab(tab)),
             ),
         );
@@ -691,6 +695,49 @@ fn refresh_cards(s: &mut State) {
         Action::LoadCards,
         vec![PendingCall::get("/v1/discovery/cards")],
     );
+}
+
+fn decision_call(pair_id: Uuid, tag: bool) -> PendingCall {
+    PendingCall::post(
+        format!("/v1/matching/pairs/{pair_id}/decision"),
+        json!({ "decision": if tag { "tag" } else { "skip" } }),
+    )
+}
+
+/// Send a decision now. A Skip still in its undo window rides along in the
+/// same batch, so both decisions reach the server in order.
+fn decide(s: &mut State, pair_id: Uuid, tag: bool) {
+    let mut calls = Vec::new();
+    if let Some(pending) = s.pending_skip.take() {
+        calls.push(decision_call(pending.card.pair_id, false));
+    }
+    calls.push(decision_call(pair_id, tag));
+    s.swipe_x = 0.0;
+    s.request(Action::Decide { pair_id, tag }, calls);
+}
+
+/// The quiet row that keeps a skipped card undoable until its window ends.
+fn undo_bar(state: &State, p: &Palette) -> Option<El> {
+    state.pending_skip.as_ref()?;
+    Some(ui::fade_in(
+        ui::pressable(
+            row()
+                .key("undo-skip")
+                .w_full()
+                .h(48.0)
+                .px(14.0)
+                .gap(10.0)
+                .center_y()
+                .radius(16.0)
+                .fill(p.surface_alt)
+                .role("button")
+                .label("Undo skip")
+                .child(ui::dot(p.muted))
+                .child(ui::caption("Skipped someone", p).grow(1.0))
+                .child(text("Undo").font(ui::BUTTON_SM).color(p.text)),
+        )
+        .on_press(|s: &mut State| s.undo_skip()),
+    ))
 }
 
 /// Who this person is looking for: the saved age range, editable in place.
@@ -791,6 +838,9 @@ fn discover(state: &State, p: &Palette) -> El {
         column = column.child(notice);
     }
     column = column.child(age_filter(state, p));
+    if let Some(undo) = undo_bar(state, p) {
+        column = column.child(undo);
+    }
 
     if !state.discovering {
         return column
@@ -837,27 +887,54 @@ fn discover(state: &State, p: &Palette) -> El {
                 p,
             ));
         }
-        return column.child(
-            row()
-                .key("search-actions")
-                .w_full()
-                .justify_center()
-                .gap(10.0)
-                .child(
-                    ui::small_button("Refresh", "refresh-cards", p)
-                        .on_press(|s: &mut State| refresh_cards(s)),
-                )
-                .child(
-                    ui::small_danger("Stop", "stop-session", p)
-                        .on_press(|s: &mut State| stop_discovery(s)),
-                ),
-        );
+        return column
+            .child(
+                row()
+                    .w_full()
+                    .key("search-hint")
+                    .justify_center()
+                    .child(ui::micro(
+                        "Keep the app open. Cards appear as people cross your path.",
+                        p,
+                    )),
+            )
+            .child(
+                row()
+                    .key("search-actions")
+                    .w_full()
+                    .justify_center()
+                    .gap(10.0)
+                    .child(
+                        ui::small_button("Refresh", "refresh-cards", p)
+                            .on_press(|s: &mut State| refresh_cards(s)),
+                    )
+                    .child(
+                        ui::small_danger("Stop", "stop-session", p)
+                            .on_press(|s: &mut State| stop_discovery(s)),
+                    ),
+            );
     }
 
     if let Some(card) = state.cards.first() {
         let card_id = card.card_id;
         let pair_id = card.pair_id;
         let short_id = card_id.to_string()[..8].to_string();
+        let dx = state.swipe_x;
+        let armed = if dx >= SWIPE_COMMIT_POINTS {
+            Some(true)
+        } else if dx <= -SWIPE_COMMIT_POINTS {
+            Some(false)
+        } else {
+            None
+        };
+        let interests_line = if card.shared_interests.is_empty() {
+            "No shared interests listed.".to_string()
+        } else {
+            format!("Shared interests: {}.", card.shared_interests.join(", "))
+        };
+        let card_label = format!(
+            "Anonymous encounter card. {interests_line} Swipe left to skip, right to tag, or use the buttons below."
+        );
         let mut shared = row().w_full().gap(6.0).flex_wrap();
         for interest in &card.shared_interests {
             shared = shared.child(ui::chip(interest.clone(), false, p));
@@ -870,12 +947,44 @@ fn discover(state: &State, p: &Palette) -> El {
                 ui::feature_card("encounter", p)
                     .padding(24.0)
                     .gap(14.0)
+                    .offset(dx, 0.0)
+                    .rotate(dx * 0.0012)
+                    .offset_motion(Spring::SNAPPY)
+                    .touch_drag_axis(true)
+                    .claims_drag_axis(true)
+                    .role("group")
+                    .label(card_label)
+                    .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                        Phase::Down => s.swipe_x = 0.0,
+                        Phase::Move => {
+                            s.swipe_x = d.dx;
+                            // The card tracks the finger instead of easing after it.
+                            tx.instant();
+                        }
+                        Phase::Up => {
+                            s.swipe_x = 0.0;
+                            if d.cancelled() {
+                                return;
+                            }
+                            if d.dx >= SWIPE_COMMIT_POINTS {
+                                decide(s, pair_id, true);
+                            } else if d.dx <= -SWIPE_COMMIT_POINTS {
+                                s.skip_card(pair_id);
+                            }
+                        }
+                    })
                     .child(
                         row()
                             .w_full()
                             .justify_center()
                             .pb(2.0)
-                            .child(el().w(44.0).h(5.0).radius(3.0).fill(p.border_strong)),
+                            .child(
+                                el().w(44.0).h(5.0).radius(3.0).fill(match armed {
+                                    Some(true) => p.mint,
+                                    Some(false) => p.coral,
+                                    None => p.border_strong,
+                                }),
+                            ),
                     )
                     .child(
                         text("Someone")
@@ -912,31 +1021,12 @@ fn discover(state: &State, p: &Palette) -> El {
                         ui::secondary_button("Skip", "skip", p)
                             .grow(1.0)
                             .h(52.0)
-                            .on_press(move |s: &mut State| {
-                                s.request(
-                                    Action::Decide {
-                                        pair_id,
-                                        tag: false,
-                                    },
-                                    vec![PendingCall::post(
-                                        format!("/v1/matching/pairs/{pair_id}/decision"),
-                                        json!({ "decision": "skip" }),
-                                    )],
-                                );
-                            }),
+                            .on_press(move |s: &mut State| s.skip_card(pair_id)),
                     )
                     .child(
                         ui::primary_button("Tag", "tag", p)
                             .grow(1.0)
-                            .on_press(move |s: &mut State| {
-                                s.request(
-                                    Action::Decide { pair_id, tag: true },
-                                    vec![PendingCall::post(
-                                        format!("/v1/matching/pairs/{pair_id}/decision"),
-                                        json!({ "decision": "tag" }),
-                                    )],
-                                );
-                            }),
+                            .on_press(move |s: &mut State| decide(s, pair_id, true)),
                     ),
             )
             .child(
@@ -994,6 +1084,8 @@ fn matches(state: &State, p: &Palette) -> El {
         let mut card = ui::card(&format!("match-{match_id}"), p)
             .padding(18.0)
             .gap(12.0)
+            .role("group")
+            .label(format!("Match with {name}"))
             .child(
                 row()
                     .w_full()
@@ -1063,9 +1155,14 @@ fn matches(state: &State, p: &Palette) -> El {
         list = list.child(if state.busy {
             ui::loading_state("Checking for tags…", "Mutual tags land here.", p)
         } else {
-            ui::empty_state(
+            ui::empty_state_action(
                 "No tags yet",
                 "When you and someone you crossed paths with both Tag, you match here.",
+                Some(
+                    ui::small_button("Start discovering", "tags-empty-discover", p)
+                        .self_start()
+                        .on_press(|s: &mut State| s.switch_tab(Tab::Discover)),
+                ),
                 p,
             )
         });
@@ -1128,19 +1225,27 @@ fn chats(state: &State, p: &Palette) -> El {
     }
 
     let mut list = col().key("conversation-list").w_full().gap(10.0);
+    let my_id = state.my_id();
     for conversation in &state.conversations {
         let id = conversation.id;
         let raw_preview = conversation
             .last_message
             .as_ref()
-            .map(|m| {
-                if m.ciphertext.is_some() && m.body.is_empty() {
-                    "Encrypted message".to_string()
-                } else {
-                    m.body.clone()
-                }
+            .map(|m| match m.kind.as_str() {
+                "image" => "Photo".to_string(),
+                _ if m.ciphertext.is_some() && m.body.is_empty() => "Encrypted message".to_string(),
+                _ => m.body.clone(),
             })
             .unwrap_or_else(|| "Say hi first.".to_string());
+        let mine = conversation
+            .last_message
+            .as_ref()
+            .is_some_and(|m| Some(m.sender_id) == my_id);
+        let raw_preview = if mine {
+            format!("You: {raw_preview}")
+        } else {
+            raw_preview
+        };
         let preview = if raw_preview.chars().count() > 90 {
             format!("{}…", raw_preview.chars().take(90).collect::<String>())
         } else {
@@ -1148,9 +1253,16 @@ fn chats(state: &State, p: &Palette) -> El {
         };
         let name = conversation.peer.display_name.clone();
         let unread = conversation.unread_count;
+        let when = relative_time(conversation.updated_at);
+        let row_label = if unread > 0 {
+            format!("Chat with {name}. {unread} unread. {preview}")
+        } else {
+            format!("Chat with {name}. {preview}")
+        };
         list = list.child(ui::pressable(
             ui::card(&format!("conversation-{id}"), p)
                 .padding(16.0)
+                .label(row_label)
                 .child(
                     row()
                         .w_full()
@@ -1174,10 +1286,11 @@ fn chats(state: &State, p: &Palette) -> El {
                                                 .truncate()
                                                 .grow(1.0),
                                         )
-                                        .child(ui::micro(
-                                            conversation.updated_at.format("%H:%M").to_string(),
-                                            p,
-                                        )),
+                                        .child(ui::micro(when, p).color(if unread > 0 {
+                                            p.mint
+                                        } else {
+                                            p.faint
+                                        })),
                                 )
                                 .child(
                                     row()
@@ -1187,7 +1300,7 @@ fn chats(state: &State, p: &Palette) -> El {
                                         .child(
                                             text(preview)
                                                 .font(ui::CAPTION)
-                                                .color(p.muted)
+                                                .color(if unread > 0 { p.text } else { p.muted })
                                                 .truncate()
                                                 .grow(1.0),
                                         )
@@ -1210,14 +1323,39 @@ fn chats(state: &State, p: &Palette) -> El {
                 p,
             )
         } else {
-            ui::empty_state(
+            ui::empty_state_action(
                 "No conversations yet",
                 "Chats open automatically when you have a mutual Tag.",
+                Some(
+                    ui::small_button("See your tags", "chats-empty-tags", p)
+                        .self_start()
+                        .on_press(|s: &mut State| s.switch_tab(Tab::Matches)),
+                ),
                 p,
             )
         });
     }
     column.child(list)
+}
+
+/// Short, scannable age of a timestamp: now, 5m, 3h, Yesterday, Wed, Mar 04.
+fn relative_time(at: chrono::DateTime<Utc>) -> String {
+    let now = Utc::now();
+    let diff = now.signed_duration_since(at);
+    let minutes = diff.num_minutes();
+    if minutes < 1 {
+        "now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes}m")
+    } else if at.date_naive() == now.date_naive() {
+        format!("{}h", diff.num_hours())
+    } else if at.date_naive() == (now - chrono::Duration::days(1)).date_naive() {
+        "Yesterday".to_string()
+    } else if diff.num_days() < 7 {
+        at.format("%a").to_string()
+    } else {
+        at.format("%b %d").to_string()
+    }
 }
 
 fn send_message(s: &mut State, conversation_id: Uuid) {
