@@ -95,7 +95,7 @@ impl Tab {
     pub fn label(&self) -> &'static str {
         match self {
             Tab::Discover => "Discover",
-            Tab::Matches => "Matches",
+            Tab::Matches => "Tags",
             Tab::Chats => "Chats",
             Tab::Profile => "Profile",
         }
@@ -128,6 +128,7 @@ pub enum Action {
     SaveProfile,
     LoadInterests,
     SaveInterests,
+    UpdateAgeRange,
     StartSession,
     StopSession,
     LoadCards,
@@ -266,6 +267,22 @@ pub struct State {
     /// Passphrase for exporting or restoring the encrypted identity backup.
     pub backup_passphrase: TextEdit,
 
+    // Local app lock (prototype: passcode lock).
+    pub passcode: Option<String>,
+    pub passcode_input: TextEdit,
+    pub passcode_confirm: TextEdit,
+    pub setting_passcode: bool,
+    pub locked: bool,
+    pub lock_error: Option<String>,
+
+    // Chat UX (prototype: options, plan, safety check-in).
+    pub show_chat_options: bool,
+    pub plan_time: TextEdit,
+    pub plan_place: TextEdit,
+    pub composing_plan: bool,
+    /// Active safety check-ins by conversation id (label like "10:30 pm").
+    pub checkins: HashMap<Uuid, String>,
+
     // Sign-in / onboarding forms.
     pub phone: TextEdit,
     pub otp: TextEdit,
@@ -274,6 +291,8 @@ pub struct State {
     pub bio: TextEdit,
     pub age_min: TextEdit,
     pub age_max: TextEdit,
+    /// Whether the age-range editor is open on Discover.
+    pub editing_age: bool,
 
     // Data.
     pub interests_catalog: Vec<Interest>,
@@ -335,6 +354,17 @@ impl Default for State {
             transparency: Vec::new(),
             show_safety: false,
             backup_passphrase: TextEdit::new(""),
+            passcode: None,
+            passcode_input: TextEdit::new(""),
+            passcode_confirm: TextEdit::new(""),
+            setting_passcode: false,
+            locked: false,
+            lock_error: None,
+            show_chat_options: false,
+            plan_time: TextEdit::new(""),
+            plan_place: TextEdit::new(""),
+            composing_plan: false,
+            checkins: HashMap::new(),
             phone: TextEdit::new(""),
             otp: TextEdit::new(""),
             birthdate: TextEdit::new(""),
@@ -342,6 +372,7 @@ impl Default for State {
             bio: TextEdit::new(""),
             age_min: TextEdit::new("18"),
             age_max: TextEdit::new("99"),
+            editing_age: false,
             interests_catalog: Vec::new(),
             selected_interests: Vec::new(),
             discovering: false,
@@ -433,7 +464,8 @@ impl State {
                 "one_time_keys": one_time_keys,
             }),
         )]);
-        self.registration.request((), move |_| execute_batch(context));
+        self.registration
+            .request((), move |_| execute_batch(context));
     }
 
     /// Approve another device of this account: sign its canonical statement
@@ -466,7 +498,6 @@ impl State {
             ],
         );
     }
-
 
     /// Set or change the approval PIN. When a PIN already exists and this
     /// device is approved, the signature path is not needed.
@@ -516,12 +547,157 @@ impl State {
         );
     }
 
+    pub fn lock_now(&mut self) {
+        if self.passcode.is_some() {
+            self.locked = true;
+            self.passcode_input = TextEdit::new("");
+            self.lock_error = None;
+        }
+    }
+
+    pub fn begin_passcode_setup(&mut self) {
+        self.setting_passcode = true;
+        self.passcode_input = TextEdit::new("");
+        self.passcode_confirm = TextEdit::new("");
+        self.lock_error = None;
+    }
+
+    pub fn cancel_passcode_setup(&mut self) {
+        self.setting_passcode = false;
+        self.passcode_input = TextEdit::new("");
+        self.passcode_confirm = TextEdit::new("");
+        self.lock_error = None;
+    }
+
+    pub fn save_passcode(&mut self) {
+        let a = self.passcode_input.text.trim().to_string();
+        let b = self.passcode_confirm.text.trim().to_string();
+        if a.len() < 4 {
+            self.lock_error = Some("Use at least 4 digits.".into());
+            return;
+        }
+        if a != b {
+            self.lock_error = Some("Those did not match. Try again.".into());
+            return;
+        }
+        self.passcode = Some(a);
+        self.setting_passcode = false;
+        self.locked = false;
+        self.passcode_input = TextEdit::new("");
+        self.passcode_confirm = TextEdit::new("");
+        self.lock_error = None;
+        self.flash = Some("Passcode set. Lock the app when you need privacy.".into());
+    }
+
+    pub fn remove_passcode(&mut self) {
+        self.passcode = None;
+        self.locked = false;
+        self.setting_passcode = false;
+        self.passcode_input = TextEdit::new("");
+        self.passcode_confirm = TextEdit::new("");
+        self.lock_error = None;
+        self.flash = Some("Passcode removed.".into());
+    }
+
+    pub fn unlock_with_passcode(&mut self) {
+        let entered = self.passcode_input.text.trim().to_string();
+        if Some(entered.as_str()) == self.passcode.as_deref() {
+            self.locked = false;
+            self.passcode_input = TextEdit::new("");
+            self.lock_error = None;
+        } else {
+            self.lock_error = Some("Wrong passcode. Try again.".into());
+            self.passcode_input = TextEdit::new("");
+        }
+    }
+
+    pub fn open_plan(&mut self) {
+        self.composing_plan = true;
+        self.plan_time = TextEdit::new("");
+        self.plan_place = TextEdit::new("");
+        self.show_chat_options = false;
+    }
+
+    pub fn cancel_plan(&mut self) {
+        self.composing_plan = false;
+    }
+
+    pub fn send_plan(&mut self, conversation_id: Uuid) {
+        let when = self.plan_time.text.trim().to_string();
+        let place = self.plan_place.text.trim().to_string();
+        if when.is_empty() || place.is_empty() {
+            self.flash = Some("Pick a time and a place.".into());
+            return;
+        }
+        let body = format!("Plan: {when} · {place} (proposed)");
+        self.message = TextEdit::new(body);
+        self.composing_plan = false;
+        self.send_current_message(conversation_id);
+    }
+
+    pub fn set_checkin(&mut self, conversation_id: Uuid) {
+        // Simple local check-in: 30 minutes from now label (static for now).
+        self.checkins.insert(conversation_id, "30 minutes".into());
+        self.show_chat_options = false;
+        let trust = self
+            .safety
+            .as_ref()
+            .map(|s| s.require_mutual_interests)
+            .unwrap_or(false);
+        let _ = trust; // trust setting is unrelated; keep message clear.
+        self.flash = Some("Safety check-in set. Confirm you're safe when you're done.".into());
+    }
+
+    pub fn clear_checkin(&mut self, conversation_id: Uuid) {
+        self.checkins.remove(&conversation_id);
+        self.flash = Some("Check-in cleared. You're marked safe.".into());
+    }
+
+    /// Send the current message text (used by normal send and plan).
+    pub fn send_current_message(&mut self, conversation_id: Uuid) {
+        let body = self.message.text.trim().to_string();
+        if body.is_empty() {
+            return;
+        }
+        if self.device_pending {
+            self.flash = Some("This device is waiting for approval before it can send.".into());
+            return;
+        }
+        if !self.device_registered {
+            self.flash = Some("Setting up secure messaging. Try again in a moment.".into());
+            return;
+        }
+        let envelopes = match self.encrypt_for_conversation(conversation_id, &body) {
+            Ok(envelopes) => envelopes,
+            Err(err) => {
+                self.flash = Some(err);
+                return;
+            }
+        };
+        self.message = TextEdit::new("");
+        self.request(
+            Action::SendMessage {
+                conversation_id,
+                plaintext: body,
+            },
+            vec![PendingCall::post(
+                format!("/v1/chat/conversations/{conversation_id}/messages"),
+                json!({
+                    "kind": "text",
+                    "device_id": self.device_id,
+                    "envelopes": envelopes,
+                }),
+            )],
+        );
+    }
+
     /// Read the persisted device identity from the credential store in the
     /// background; `poll` applies it.
     pub fn load_device(&mut self) {
         let credentials = self.credentials.clone();
-        self.persistence
-            .request((), move |_| PersistResult::Loaded(storage::load(&credentials)));
+        self.persistence.request((), move |_| {
+            PersistResult::Loaded(storage::load(&credentials))
+        });
     }
 
     /// Persist the identity, sessions and peer keys in the background. Cheap
@@ -780,7 +956,9 @@ impl State {
             if !response.ok() {
                 continue;
             }
-            let Some(bytes) = response.bytes else { continue };
+            let Some(bytes) = response.bytes else {
+                continue;
+            };
             let Ok(plaintext) = crate::crypto::decrypt_attachment(&item.key, &item.nonce, &bytes)
             else {
                 continue;
@@ -900,10 +1078,7 @@ impl State {
         self.tab = tab;
         self.open_conversation = None;
         match tab {
-            Tab::Discover => self.request(
-                Action::LoadCards,
-                vec![PendingCall::get("/v1/discovery/cards")],
-            ),
+            Tab::Discover => self.refresh_discover(),
             Tab::Matches => self.request(
                 Action::LoadMatches,
                 vec![PendingCall::get("/v1/matching/matches")],
@@ -926,6 +1101,60 @@ impl State {
                 self.request(Action::LoadProfileTab, calls)
             }
         }
+    }
+
+    /// Reload nearby cards and the saved search preferences in one request,
+    /// so the age range shown on Discover is the one stored on the server.
+    pub fn refresh_discover(&mut self) {
+        self.request(
+            Action::LoadCards,
+            vec![
+                PendingCall::get("/v1/discovery/cards"),
+                PendingCall::get("/v1/profile/me"),
+            ],
+        );
+    }
+
+    /// Open the age-range editor, prefilled from the last loaded preferences.
+    pub fn begin_age_edit(&mut self) {
+        self.editing_age = true;
+    }
+
+    /// Close the editor and put the fields back to the saved values.
+    pub fn cancel_age_edit(&mut self) {
+        self.editing_age = false;
+        if let Some(prefs) = self
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.preferences.as_ref())
+        {
+            self.age_min = TextEdit::new(prefs.age_min.unwrap_or(18).to_string());
+            self.age_max = TextEdit::new(prefs.age_max.unwrap_or(99).to_string());
+        }
+    }
+
+    /// Persist the age range this person is looking for, then refresh cards.
+    pub fn save_age_range(&mut self) {
+        let mut min: i32 = self.age_min.text.trim().parse().unwrap_or(18);
+        let mut max: i32 = self.age_max.text.trim().parse().unwrap_or(99);
+        // A swapped range is a typo, not an error.
+        if min > max {
+            std::mem::swap(&mut min, &mut max);
+        }
+        min = min.clamp(18, 99);
+        max = max.clamp(min, 99);
+        self.age_min = TextEdit::new(min.to_string());
+        self.age_max = TextEdit::new(max.to_string());
+        self.request(
+            Action::UpdateAgeRange,
+            vec![
+                PendingCall::put(
+                    "/v1/profile/me/preferences",
+                    json!({ "age_min": min, "age_max": max }),
+                ),
+                PendingCall::get("/v1/discovery/cards"),
+            ],
+        );
     }
 
     pub fn sign_out_locally(&mut self) {
@@ -972,6 +1201,7 @@ impl State {
             self.screen = Screen::Main;
             self.tab = Tab::Discover;
             self.flash = Some("Welcome to ChummaTag.".into());
+            self.refresh_discover();
         }
     }
 }
@@ -1031,8 +1261,7 @@ fn apply_registration(state: &mut State, results: Vec<Result<ApiResponse, String
         state.device_pending = response.body["status"].as_str() == Some("pending_approval");
         if state.device_pending {
             state.flash = Some(
-                "This device is waiting for approval from another device of your account."
-                    .into(),
+                "This device is waiting for approval from another device of your account.".into(),
             );
         }
         state.save_device();
@@ -1139,6 +1368,42 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
             if let Some(paths) = parse::<CrossedPathsResponse>(&first.body) {
                 state.cards = paths.cards;
             }
+            // The same request carries the saved search preferences, so the
+            // age range on Discover is never a guess.
+            if let Some(profile) = responses
+                .get(1)
+                .filter(|response| response.ok())
+                .and_then(|response| parse::<MyProfileResponse>(&response.body))
+            {
+                if !state.editing_age {
+                    if let Some(prefs) = &profile.preferences {
+                        state.age_min = TextEdit::new(prefs.age_min.unwrap_or(18).to_string());
+                        state.age_max = TextEdit::new(prefs.age_max.unwrap_or(99).to_string());
+                    }
+                }
+                state.profile = Some(profile);
+            }
+        }
+        Action::UpdateAgeRange => {
+            if let Some(prefs) = parse::<Preferences>(&first.body) {
+                match &mut state.profile {
+                    Some(profile) => profile.preferences = Some(prefs),
+                    None => {
+                        state.profile = Some(MyProfileResponse {
+                            profile: None,
+                            preferences: Some(prefs),
+                            onboarding: Onboarding::default(),
+                        })
+                    }
+                }
+            }
+            state.editing_age = false;
+            state.flash = Some("Age range saved.".into());
+            if let Some(response) = responses.get(1) {
+                if let Some(paths) = parse::<CrossedPathsResponse>(&response.body) {
+                    state.cards = paths.cards;
+                }
+            }
         }
         Action::Decide { pair_id, tag } => {
             state.cards.retain(|card| card.pair_id != pair_id);
@@ -1172,7 +1437,7 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                 state.messages.clear();
                 state.show_safety = false;
             }
-            state.flash = Some("Match removed. This conversation is being closed.".into());
+            state.flash = Some("Chat ended. The messages are deleted for both of you.".into());
         }
         Action::BlockUser { peer_id } => {
             let conversation_id = state
@@ -1180,7 +1445,9 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                 .iter()
                 .find(|conversation| conversation.peer.user_id == peer_id)
                 .map(|conversation| conversation.id);
-            state.matches.retain(|matched| matched.peer.user_id != peer_id);
+            state
+                .matches
+                .retain(|matched| matched.peer.user_id != peer_id);
             state
                 .conversations
                 .retain(|conversation| conversation.peer.user_id != peer_id);
@@ -1189,7 +1456,7 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                 state.messages.clear();
                 state.show_safety = false;
             }
-            state.flash = Some("User blocked. They have been removed from your chats.".into());
+            state.flash = Some("Blocked. The chat is deleted for both of you.".into());
         }
         Action::LoadConversations => {
             if let Some(list) = parse::<ConversationListResponse>(&first.body) {
@@ -1336,16 +1603,15 @@ fn apply(state: &mut State, action: Action, results: Vec<Result<ApiResponse, Str
                         }
                     }
                 }
-            }            // Decrypt in chronological order: a pre-key message establishes the
-            // inbound session that later messages from the same device use.
+            } // Decrypt in chronological order: a pre-key message establishes the
+              // inbound session that later messages from the same device use.
             let my_id = state.my_id();
             let my_device = state.device_id;
             let pending: Vec<(Uuid, String, String)> = state
                 .messages
                 .iter()
                 .filter(|message| {
-                    Some(message.sender_id) != my_id
-                        && !state.plaintexts.contains_key(&message.id)
+                    Some(message.sender_id) != my_id && !state.plaintexts.contains_key(&message.id)
                 })
                 .filter_map(|message| {
                     // A message carries one envelope per device of ours: only
@@ -1601,7 +1867,11 @@ fn verify_transparency(state: &mut State, peer: Uuid, body: &Value) -> Result<bo
             }
         }
     }
-    match state.transparency.iter_mut().find(|(user, _, _)| *user == peer) {
+    match state
+        .transparency
+        .iter_mut()
+        .find(|(user, _, _)| *user == peer)
+    {
         Some(pin) => {
             let changed = pin.1 != log.checkpoint.seq || pin.2 != log.checkpoint.head_hash;
             pin.1 = log.checkpoint.seq;
@@ -1695,12 +1965,7 @@ mod tests {
         })
     }
 
-    fn peer_message(
-        conversation: Uuid,
-        peer: Uuid,
-        device: Uuid,
-        ciphertext: &str,
-    ) -> Message {
+    fn peer_message(conversation: Uuid, peer: Uuid, device: Uuid, ciphertext: &str) -> Message {
         Message {
             id: Uuid::new_v4(),
             conversation_id: conversation,
@@ -1736,7 +2001,9 @@ mod tests {
         let bob_identity = bob.identity_key();
         bob.establish_outbound(&alice_identity, &one_time_keys[0].public_key)
             .expect("bob opens a session with alice");
-        let first = bob.encrypt(&alice_identity, "hello alice").expect("pre-key");
+        let first = bob
+            .encrypt(&alice_identity, "hello alice")
+            .expect("pre-key");
         let second = bob.encrypt(&alice_identity, "second").expect("next");
         // Until Bob hears back, every message is wrapped as a pre-key message.
         assert!(first.is_pre_key() && second.is_pre_key());
@@ -1865,7 +2132,9 @@ mod tests {
             state.safety_number_for(peer).is_none(),
             "a device id without its identity key is not enough"
         );
-        state.device_identities.insert(device, "peer-identity".into());
+        state
+            .device_identities
+            .insert(device, "peer-identity".into());
         let number = state.safety_number_for(peer).expect("number");
         assert_eq!(number.split(' ').count(), 12);
     }
@@ -1961,7 +2230,11 @@ mod tests {
             state.plaintexts.get(&message.id).map(String::as_str),
             Some("for my phone")
         );
-        assert_eq!(state.plaintexts.len(), 1, "the other device's copy is ignored");
+        assert_eq!(
+            state.plaintexts.len(),
+            1,
+            "the other device's copy is ignored"
+        );
     }
 
     #[test]
@@ -2014,7 +2287,9 @@ mod tests {
         state.device_id = Some(Uuid::new_v4());
         state.conversations = vec![conversation_with(conversation, peer)];
         state.peer_devices.insert(peer, vec![phone, tablet]);
-        state.device_identities.insert(phone, phone_identity.clone());
+        state
+            .device_identities
+            .insert(phone, phone_identity.clone());
         state
             .device_identities
             .insert(tablet, tablet_identity.clone());
@@ -2051,10 +2326,15 @@ mod tests {
         // A changed device set pauses sending until the user approves it.
         state.device_changes.insert(peer, vec![]);
         assert!(state.has_device_change(peer));
-        assert!(state.encrypt_for_conversation(conversation, "again").is_err());
+        assert!(state
+            .encrypt_for_conversation(conversation, "again")
+            .is_err());
         state.approve_peer_devices(peer);
         assert!(!state.has_device_change(peer));
-        assert_eq!(state.approved_devices.get(&peer), Some(&vec![phone, tablet]));
+        assert_eq!(
+            state.approved_devices.get(&peer),
+            Some(&vec![phone, tablet])
+        );
     }
 
     #[test]
@@ -2150,7 +2430,9 @@ mod tests {
         let before = state.crypto.identity_key();
 
         assert!(
-            state.adopt_device(stored_identity(Some(Uuid::new_v4()))).is_err(),
+            state
+                .adopt_device(stored_identity(Some(Uuid::new_v4())))
+                .is_err(),
             "another account's identity is refused"
         );
         assert_eq!(
@@ -2199,9 +2481,35 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_age_range_stores_it_and_closes_the_editor() {
+        let mut state = signed_in();
+        state.editing_age = true;
+        apply(
+            &mut state,
+            Action::UpdateAgeRange,
+            vec![Ok(response(json!({
+                "user_id": Uuid::new_v4(),
+                "looking_for": [],
+                "age_min": 25,
+                "age_max": 33,
+                "discoverable": true,
+                "languages": [],
+                "updated_at": chrono::Utc::now(),
+            })))],
+        );
+        assert!(!state.editing_age, "the editor closes after saving");
+        let prefs = state
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.preferences.as_ref())
+            .expect("preferences stored");
+        assert_eq!(prefs.age_min, Some(25));
+        assert_eq!(prefs.age_max, Some(33));
+    }
+
+    #[test]
     fn successful_unmatch_removes_the_peer_and_closes_the_open_thread() {
-        let (peer, conversation, match_id) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (peer, conversation, match_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut state = signed_in();
         state.matches = vec![match_with(match_id, peer)];
         state.conversations = vec![conversation_with(conversation, peer)];
@@ -2230,8 +2538,7 @@ mod tests {
 
     #[test]
     fn successful_block_removes_the_peer_and_closes_the_open_thread() {
-        let (peer, conversation, match_id) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (peer, conversation, match_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut state = signed_in();
         state.matches = vec![match_with(match_id, peer)];
         state.conversations = vec![conversation_with(conversation, peer)];
@@ -2254,5 +2561,4 @@ mod tests {
         assert!(state.open_conversation.is_none());
         assert!(state.messages.is_empty());
     }
-
 }

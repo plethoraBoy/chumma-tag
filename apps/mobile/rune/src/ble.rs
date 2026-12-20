@@ -58,7 +58,7 @@ mod jni_bridge {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_chummatag_app_BleBridge_nativeAdvertiseToken<'local>(
-        mut env: JNIEnv<'local>,
+        env: JNIEnv<'local>,
         _class: JClass,
     ) -> jstring {
         let token: String = advertise_token().unwrap_or_default();

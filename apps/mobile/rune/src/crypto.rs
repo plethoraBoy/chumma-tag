@@ -14,9 +14,7 @@ use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vodozemac::olm::{
-    Account, AccountPickle, OlmMessage, Session, SessionConfig, SessionPickle,
-};
+use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig, SessionPickle};
 use vodozemac::Curve25519PublicKey;
 
 /// One encrypted message as it travels to the server: an opaque payload and
@@ -467,7 +465,8 @@ mod tests {
 
         // Each pre-key creates a second session instead of replacing the first.
         assert_eq!(
-            bob.decrypt(&alice_identity, &from_alice.ciphertext).unwrap(),
+            bob.decrypt(&alice_identity, &from_alice.ciphertext)
+                .unwrap(),
             "hi bob"
         );
         assert_eq!(
@@ -560,7 +559,8 @@ mod tests {
     }
 
     #[test]
-    fn attachment_bytes_round_trip_and_reject_tampering() {        let plaintext = b"pretend this is a png".to_vec();
+    fn attachment_bytes_round_trip_and_reject_tampering() {
+        let plaintext = b"pretend this is a png".to_vec();
         let encrypted = encrypt_attachment(&plaintext).unwrap();
         assert_ne!(encrypted.ciphertext, plaintext);
         assert_eq!(

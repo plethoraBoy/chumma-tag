@@ -170,7 +170,10 @@ mod tests {
     fn wrong_passphrase_is_rejected_without_leaking_it() {
         let bytes = export(PASSPHRASE, &device()).expect("export");
         let err = import("not the passphrase", &bytes).expect_err("must fail");
-        assert!(!err.contains(PASSPHRASE), "the passphrase never appears: {err}");
+        assert!(
+            !err.contains(PASSPHRASE),
+            "the passphrase never appears: {err}"
+        );
         assert!(!err.contains("horse"), "no fragment of it either: {err}");
     }
 
@@ -188,7 +191,11 @@ mod tests {
     #[test]
     fn malformed_and_unknown_version_inputs_are_rejected() {
         assert!(import(PASSPHRASE, b"not a backup").is_err());
-        assert!(import(PASSPHRASE, b"{\"v\":1,\"salt\":\"!!\",\"nonce\":\"\",\"ciphertext\":\"\"}").is_err());
+        assert!(import(
+            PASSPHRASE,
+            b"{\"v\":1,\"salt\":\"!!\",\"nonce\":\"\",\"ciphertext\":\"\"}"
+        )
+        .is_err());
         let future = serde_json::json!({
             "v": 99,
             "salt": BASE64.encode([1u8; SALT_BYTES]),

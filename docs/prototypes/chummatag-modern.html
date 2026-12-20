@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ChummaTag</title>
+<meta name="claude:search" content="ChummaTag, a premium one-on-one prototype. Discover someone you crossed paths with, tag them, match and chat privately. Titanium name tags, in-person code checks, trusted-contact meetup sharing and safety controls.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&display=swap">
+<style>
+:root{--bg:#060608;--glow:rgba(118,130,255,.2);--ink:#F4F5F7;--mute:#8C929C;--glass:rgba(255,255,255,.055);--glass2:rgba(255,255,255,.1);--line:rgba(255,255,255,.085);--solid:#15161B;--btn:#F4F5F7;--btn-ink:#0A0A0C;--live:#3DD68C;--danger:#FF8A7A;--scrim:rgba(6,6,8,.74);color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+:root[data-theme=light]{--bg:#F2F3F6;--glow:rgba(118,130,255,.14);--ink:#0C0D11;--mute:#6B707B;--glass:rgba(255,255,255,.6);--glass2:rgba(255,255,255,.88);--line:rgba(12,13,17,.08);--solid:#FFFFFF;--btn:#0C0D11;--btn-ink:#FFFFFF;--live:#12A46A;--danger:#D8483A;--scrim:rgba(242,243,246,.8);color-scheme:light}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(900px 520px at 50% -12%,var(--glow),transparent 62%),var(--bg);color:var(--ink);font:400 15px/1.5 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0;text-align:inherit}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.app{position:relative;max-width:440px;height:100%;margin:0 auto;overflow:hidden}
+.screen{position:absolute;inset:0;overflow-y:auto;padding:calc(20px + env(safe-area-inset-top,0px)) 18px 132px}
+.app[data-full="1"] .screen{padding-bottom:30px}
+.screen>*{animation:fade .4s cubic-bezier(.2,.8,.2,1)}
+.hd{margin:6px 4px 0}
+.t1{font-size:36px;font-weight:650;letter-spacing:-.04em;line-height:1.04;margin:0}
+.t2{font-size:21px;font-weight:600;letter-spacing:-.025em;margin:0}
+.sub{font-size:15px;color:var(--mute);margin:8px 0 0}
+.cap{font-size:12.5px;color:var(--mute);margin:0 0 8px;text-align:center}
+.ctr{text-align:center}
+.sec{font-size:13px;font-weight:500;color:var(--mute);margin:28px 6px 8px}
+.group{border-radius:24px;overflow:hidden;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
+.item{display:flex;align-items:center;gap:14px;padding:15px 18px;width:100%;position:relative}
+.item+.item::before{content:"";position:absolute;top:0;left:18px;right:0;height:1px;background:var(--line)}
+.lbl{font-size:16px;font-weight:500;letter-spacing:-.015em}
+.lbl.danger,.danger{color:var(--danger)}
+.item .sub{font-size:13px;margin-top:2px}
+.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grow{flex:1;min-width:0}
+.who{display:flex;flex-direction:column;align-items:center;gap:4px}
+.who .lbl{font-size:16px;font-weight:600}
+.status{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mute)}
+.dotl{width:6px;height:6px;border-radius:50%;background:var(--live);flex:none}
+.av{border-radius:50%;display:grid;place-items:center;font-weight:600;color:#F4F5F7;flex:none;background:linear-gradient(145deg,var(--a),var(--b));box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
+.count{min-width:22px;height:22px;padding:0 7px;border-radius:99px;background:var(--live);color:#06140D;font-size:12px;font-weight:700;display:grid;place-items:center}
+.empty{border-radius:24px;padding:24px 22px;margin-top:6px;background:var(--glass);border:1px solid var(--line)}
+.tag{position:relative;margin-top:18px;border-radius:30px;padding:52px 24px 22px;color:#F3F4F6;background:linear-gradient(165deg,#3B4048 0%,#1C1F25 34%,#121419 70%,#0E0F13 100%);border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),inset 0 -2px 0 rgba(0,0,0,.5),0 40px 80px -30px rgba(0,0,0,.9)}
+.tag::before{content:"";position:absolute;top:18px;left:50%;width:64px;height:18px;margin-left:-32px;border-radius:99px;background:#050506;box-shadow:inset 0 2px 5px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.07)}
+.tag::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(115deg,transparent 35%,rgba(255,255,255,.07) 48%,transparent 62%);pointer-events:none}
+.name{font-size:60px;font-weight:650;letter-spacing:-.045em;line-height:.95;margin:0;text-shadow:0 -1px 0 rgba(0,0,0,.65),0 1px 0 rgba(255,255,255,.14)}
+.age{font-size:18px;font-weight:500;color:rgba(255,255,255,.5);margin-left:10px;letter-spacing:-.01em}
+.bio{color:rgba(255,255,255,.62);font-size:16px;line-height:1.5;margin:16px 0 0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{padding:7px 12px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);font-size:13px;color:rgba(255,255,255,.85)}
+.live{display:flex;align-items:center;gap:8px;margin:26px 0 0;font-size:13px;color:rgba(255,255,255,.55)}
+.pulse{width:7px;height:7px;border-radius:50%;background:var(--live);flex:none;animation:pulse 2.4s ease-out infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(61,214,140,.55)}70%,100%{box-shadow:0 0 0 8px rgba(61,214,140,0)}}
+.btn{height:56px;width:100%;border-radius:999px;padding:0 24px;font-size:16px;font-weight:600;letter-spacing:-.01em;display:flex;align-items:center;justify-content:center;gap:8px;transition:transform .25s cubic-bezier(.2,.8,.2,1)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--btn);color:var(--btn-ink);box-shadow:0 14px 34px -14px rgba(118,130,255,.7)}
+.btn.glass{background:var(--glass);border:1px solid var(--line);color:var(--ink);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
+.btn.sm{height:40px;width:auto;padding:0 16px;font-size:14px}
+.acts{display:grid;grid-template-columns:1fr 1.5fr;gap:10px;margin-top:16px}
+.stack{display:grid;gap:10px;margin-top:22px}
+.txtbtn{font-size:15px;color:var(--mute);padding:12px 8px;font-weight:500;justify-self:center}
+.txtbtn.strong{color:var(--ink);font-weight:600}
+.top{display:flex;align-items:center;gap:12px;margin:2px 0 14px}
+.iconbtn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--glass);border:1px solid var(--line);color:var(--ink)}
+.iconbtn svg{width:20px;height:20px}
+.opts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.opt{height:42px;border-radius:999px;background:var(--glass);border:1px solid var(--line);font-size:13px;color:var(--mute)}
+.opt.on{background:var(--btn);color:var(--btn-ink);border-color:transparent}
+.sw{width:51px;height:31px;border-radius:999px;background:rgba(120,120,128,.36);position:relative;flex:none;transition:background-color .3s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.3);transition:transform .35s cubic-bezier(.3,1.3,.5,1)}
+.sw[aria-checked=true]{background:var(--live)}
+.sw[aria-checked=true]::after{transform:translateX(20px)}
+.thread{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.b{max-width:78%;padding:11px 16px;border-radius:22px;font-size:15px;line-height:1.4}
+.me{align-self:flex-end;background:var(--btn);color:var(--btn-ink);border-bottom-right-radius:8px}
+.them{align-self:flex-start;background:var(--glass2);border:1px solid var(--line);border-bottom-left-radius:8px}
+.composer{display:flex;align-items:center;gap:10px;margin-top:18px}
+.field{flex:1;min-width:0;height:50px;border-radius:999px;padding:0 18px;font-size:16px;background:var(--glass);border:1px solid var(--line);color:var(--ink);outline:none}
+.field:focus{border-color:var(--ink)}
+.send{width:50px;height:50px;border-radius:50%;background:var(--btn);color:var(--btn-ink);display:grid;place-items:center;flex:none}
+.ice{display:block;width:100%;padding:16px 18px;border-radius:20px;background:var(--glass);border:1px solid var(--line);font-size:15px}
+.code{font-size:44px;font-weight:600;letter-spacing:.04em;font-variant-numeric:tabular-nums;margin:0;padding:30px 16px 6px;text-align:center}
+#layer{position:absolute;inset:0;pointer-events:none;z-index:5}
+#layer>*{pointer-events:auto}
+.toast{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);white-space:nowrap;padding:10px 18px;border-radius:999px;background:var(--solid);border:1px solid var(--line);font-size:14px;font-weight:500;box-shadow:0 14px 30px -12px rgba(0,0,0,.5);animation:drop .45s cubic-bezier(.2,.8,.2,1)}
+.snack{position:absolute;left:14px;right:14px;bottom:100px;display:flex;justify-content:space-between;align-items:center;padding:8px 8px 8px 20px;border-radius:999px;background:var(--solid);border:1px solid var(--line);font-size:14px;box-shadow:0 14px 30px -12px rgba(0,0,0,.5);animation:rise .45s cubic-bezier(.2,.8,.2,1)}
+.app[data-full="1"] .snack{bottom:30px}
+.scrim{position:absolute;inset:0;background:var(--scrim);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);display:flex;align-items:flex-end;justify-content:center;animation:fade .4s ease-out}
+.scrim.mid{align-items:center;padding:24px}
+.sheet{width:100%;max-width:440px;background:var(--solid);border:1px solid var(--line);border-bottom:0;border-radius:30px 30px 0 0;padding:12px 18px calc(22px + env(safe-area-inset-bottom,0px));animation:rise .5s cubic-bezier(.2,.8,.2,1)}
+.grab{width:40px;height:5px;border-radius:9px;background:var(--line);margin:0 auto 14px}
+.halo{position:absolute;width:440px;height:440px;border-radius:50%;background:radial-gradient(circle,rgba(61,214,140,.22),rgba(61,214,140,0) 62%);animation:fade 1.2s ease-out}
+.mutual{position:relative;width:100%;max-width:360px;text-align:center}
+.pair{display:flex;align-items:center;justify-content:center;gap:6px;height:176px;margin-bottom:30px}
+.mini{width:118px;height:162px;border-radius:24px;display:grid;place-items:center;font-size:46px;font-weight:600;color:#F3F4F6;background:linear-gradient(165deg,#3B4048 0%,#1C1F25 40%,#0E0F13 100%);border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 30px 60px -20px rgba(0,0,0,.8)}
+.mini:first-child{animation:inL .8s cubic-bezier(.2,.8,.2,1) both}
+.mini:last-child{animation:inR .8s cubic-bezier(.2,.8,.2,1) both}
+.radar{position:relative;width:300px;max-width:100%;height:300px;margin:26px auto 0;border-radius:50%;background:radial-gradient(circle,rgba(61,214,140,.1),transparent 70%)}
+.ring{position:absolute;inset:0;border-radius:50%;border:1px solid var(--line)}
+.r2{inset:18%}
+.r3{inset:36%}
+.sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(61,214,140,.42),rgba(61,214,140,0) 64deg,transparent 360deg);animation:spin 2.6s linear infinite}
+.core{position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--live);box-shadow:0 0 0 6px rgba(61,214,140,.15),0 0 24px rgba(61,214,140,.6)}
+.blip{position:absolute;width:0;height:0;animation:ping .6s cubic-bezier(.2,.8,.2,1) both}
+.bi{position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:600;color:#F4F5F7;background:linear-gradient(145deg,#4B5160,#1E2129);border:1px solid rgba(255,255,255,.2);box-shadow:0 0 0 6px rgba(61,214,140,.14),0 0 24px rgba(61,214,140,.5)}
+.bn{position:absolute;top:28px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:12px;font-weight:500;color:var(--ink)}
+.scan{display:flex;align-items:center;justify-content:center;gap:10px;margin:26px 0 0;font-size:14px;color:var(--mute);text-align:center}
+.dots{display:inline-flex;gap:4px}
+.dots i{width:5px;height:5px;border-radius:50%;background:var(--live);animation:blink 1.2s ease-in-out infinite}
+.dots i:nth-child(2){animation-delay:.2s}
+.dots i:nth-child(3){animation-delay:.4s}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes ping{from{opacity:0;transform:scale(.2)}to{opacity:1;transform:scale(1)}}
+@keyframes blink{0%,100%{opacity:.25}50%{opacity:1}}
+.planc{align-self:stretch;border-radius:22px;padding:16px 18px;background:var(--glass2);border:1px solid var(--line)}
+.planc .k{font-size:12px;color:var(--mute);margin:0}
+.planc .v{font-size:17px;font-weight:600;letter-spacing:-.02em;margin:4px 0 2px}
+.planc .s{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);margin:12px 0 0}
+.rx{position:absolute;right:-4px;bottom:-12px;background:var(--solid);border:1px solid var(--line);border-radius:99px;padding:1px 7px;font-size:12px}
+.planbtns{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.chipx{height:42px;border-radius:999px;background:var(--glass);border:1px solid var(--line);font-size:14px}
+.chipx.on{background:var(--btn);color:var(--btn-ink);border-color:transparent}
+.lock{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:28px;animation:fade .3s ease-out}
+.pd{display:flex;gap:16px;margin-top:6px}
+.pd i{width:12px;height:12px;border-radius:50%;border:1px solid var(--mute)}
+.pd i.f{background:var(--ink);border-color:var(--ink)}
+.keys{display:grid;grid-template-columns:repeat(3,76px);gap:14px 18px;margin-top:14px}
+.key{width:76px;height:76px;border-radius:50%;background:var(--glass);border:1px solid var(--line);font-size:26px;font-weight:500;display:grid;place-items:center}
+.key.del{font-size:20px;background:none;border-color:transparent}
+.hidden .app{filter:blur(24px)}
+@keyframes fade{from{opacity:0}}
+
+
+@keyframes rise{from{transform:translateY(28px);opacity:0}}
+@keyframes drop{from{opacity:0;transform:translate(-50%,-10px)}}
+@keyframes inL{from{transform:translateX(-140px) rotate(-22deg);opacity:0}to{transform:rotate(-6deg);opacity:1}}
+@keyframes inR{from{transform:translateX(140px) rotate(22deg);opacity:0}to{transform:rotate(6deg);opacity:1}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* responsive chat layout */
+.app{height:100vh;height:var(--vh,100dvh)}
+.app[data-full="1"] .screen{display:flex;flex-direction:column;overflow:hidden;padding:calc(12px + env(safe-area-inset-top,0px)) 16px 0}
+.chatwrap{flex:1;min-height:0;display:flex;flex-direction:column}
+.chead{flex:none;margin:0 0 10px;gap:12px}
+.chead .who{min-width:0;align-items:center}
+.chead .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chatbody{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 8px 18px 2px}
+.chatbody .cap{margin:4px 0 8px}
+.b{max-width:80%;overflow-wrap:anywhere}
+.composer{flex:none;margin:0;padding:10px 0 calc(14px + env(safe-area-inset-bottom,0px))}
+.field{min-width:0}
+.planbtns{grid-template-columns:repeat(auto-fit,minmax(104px,1fr))}
+.chipx{height:auto;min-height:42px;padding:9px 10px;line-height:1.2}
+.opts{grid-template-columns:repeat(auto-fit,minmax(68px,1fr))}
+.toast{width:max-content;max-width:calc(100% - 32px);white-space:normal;text-align:center;line-height:1.35}
+@media (max-width:370px){.chead{gap:8px}.iconbtn{width:40px;height:40px}.iconbtn svg{width:18px;height:18px}.chead .lbl{font-size:15px}.status{font-size:11.5px}.send{width:46px;height:46px}.b{max-width:86%}.app[data-full="1"] .screen{padding-left:12px;padding-right:12px}}
+@media (max-width:340px){.keys{grid-template-columns:repeat(3,64px);gap:12px 14px}.key{width:64px;height:64px;font-size:24px}}
+
+/* wider layout on tablet and desktop; toasts sit above the composer in chat */
+@media (min-width:768px){.app{max-width:600px}.b{max-width:72%}}
+.app[data-full="1"] .toast{top:auto;bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+
+/* floating tab bar: glass pill with a sliding active capsule */
+.dock{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));width:calc(100% - 28px);max-width:400px;height:70px;padding:6px;border-radius:999px;background:var(--glass2);border:1px solid var(--line);backdrop-filter:blur(28px) saturate(170%);-webkit-backdrop-filter:blur(28px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 26px 50px -20px rgba(0,0,0,.75)}
+.ind{position:absolute;top:6px;bottom:6px;left:6px;width:calc((100% - 12px) / 4);border-radius:999px;background:var(--btn);box-shadow:0 10px 24px -10px rgba(0,0,0,.6);transform:translateX(calc(var(--i,0) * 100%));transition:transform .6s cubic-bezier(.34,1.3,.5,1)}
+.tabs{position:relative;z-index:1;height:100%;display:grid;grid-template-columns:repeat(4,1fr)}
+.tabs button{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:999px;font-size:11px;font-weight:550;letter-spacing:.01em;color:var(--mute);transition:color .4s ease,transform .2s ease-out}
+.tabs button:active{transform:scale(.94)}
+.tabs button[aria-current=page]{color:var(--btn-ink)}
+.tabs svg{width:21px;height:21px;stroke-width:1.8}
+.bd{position:absolute;top:5px;right:calc(50% - 21px);min-width:17px;height:17px;padding:0 5px;border-radius:99px;background:var(--live);color:#06140D;font-size:10.5px;font-weight:700;display:grid;place-items:center;box-shadow:0 0 0 2px var(--solid)}
+.app[data-full="1"] .dock{display:none}
+/* keep the radar circular on narrow phones */
+.radar{width:min(300px,100%);height:auto;aspect-ratio:1/1}
+
+/* narrow phones: list rows wrap so the text never gets squeezed under the buttons */
+@media (max-width:370px){.item{flex-wrap:wrap;row-gap:12px}.item .grow{min-width:150px}.item .btn.sm{flex:1}}
+</style>
+</head>
+<body>
+<div class="app" id="app" data-full="0">
+<main class="screen" id="screen"></main>
+<nav class="dock" id="dock" aria-label="Main"><span class="ind" aria-hidden="true"></span><div class="tabs" id="tabs"></div></nav>
+<div id="layer"></div>
+</div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const P={
+arjun:{n:'Arjun',a:27,b:'Plays badminton badly and cooks very well.',t:['Badminton','Biryani','Old films'],m:'Crossed paths 9 min ago',inb:1,h:['#596170','#22262F']},
+meera:{n:'Meera',a:29,b:'Sketches on the train and asks good questions.',t:['Sketching','Chess','Filter coffee'],m:'Crossed paths 14 min ago',h:['#6A5C86','#2A2438']},
+kavya:{n:'Kavya',a:25,b:'Runs at dawn and reads at night.',t:['Running','Poetry','Street food'],m:'Crossed paths earlier today',h:['#4A7A6B','#1B2E27']},
+dev:{n:'Dev',a:31,b:'Builds small tools for fun.',t:['Coding','Cycling','Quizzes'],m:'Crossed paths earlier today',h:['#7D6150','#33251C']},
+lena:{n:'Lena',h:['#5B6E8C','#202A3A']}
+};
+const TR='Asha',TABS=[['discover','Discover'],['tags','Tags'],['chats','Chats'],['profile','Profile']];
+const ICE=['What have you had on repeat this week?','Best meal you have had lately?','Coffee or chai?','Where do you go to think?'];
+const REPLY=['Ha, that sounds good.','Tell me more about that.','Deal. Where shall we meet?','Love that. What is your go-to?'];
+const IC={discover:'<rect x="4" y="4" width="16" height="16" rx="5"/><path d="M9 10h6M9 14h3.5"/>',tags:'<path d="M3.5 12.3V4.5a1 1 0 0 1 1-1h7.8l8.2 8.2a1.5 1.5 0 0 1 0 2.1l-6.7 6.7a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.3"/>',chats:'<path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16H10l-4.5 3.5V16H7a2.5 2.5 0 0 1-2.5-2.5z"/>',profile:'<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c1.4-3.6 4-5.3 7.2-5.3s5.8 1.7 7.2 5.3"/>',back:'<path d="M15 5l-7 7 7 7"/>',send:'<path d="M5 12h14M13 6l6 6-6 6"/>',more:'<circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/>'};
+const S=k=>`<svg viewBox="0 0 24 24" aria-hidden="true">${IC[k]}</svg>`;
+let st={lena:'match'},deck=['arjun','meera','kavya','dev'],view='discover',tab='discover',cur='lena',mm=null,sheet=0,undo=null,note='',draft='',refocus=0,tt=0,unread={},timer={},ver={},
+msgs={lena:[{me:0,t:'Hi, were you at the book stall too?'},{me:1,t:'Yes. The one with the brass lamp.'}]},
+F={paused:0,read:1,trust:0,light:0,two:1,keyal:1,preview:1,lockOn:1};
+let pass=null,locked=0,setup=0,pin='',pinA='',lmsg='',pl={t:'',p:''},planC=0,ck={},devs=[{n:'This browser',t:'Current session'},{n:'iPhone 15',t:'Active 2 hours ago'},{n:'iPad',t:'Active 3 days ago'}];
+const hd=(t,s)=>`<header class="hd"><h1 class="t1">${t}</h1>${s?`<p class="sub">${s}</p>`:''}</header>`;
+const av=(id,z=46)=>`<span class="av" style="--a:${P[id].h[0]};--b:${P[id].h[1]};width:${z}px;height:${z}px;font-size:${Math.round(z*.37)}px">${P[id].n[0]}</span>`;
+const sec=t=>`<h2 class="sec">${t}</h2>`;
+const empty=(t,h)=>`<div class="empty">${h?`<h2 class="t2">${h}</h2>`:''}<p class="sub"${h?'':' style="margin-top:0"'}>${t}</p></div>`;
+const sw=(k,t,s)=>`<div class="item"><div class="grow"><div class="lbl">${t}</div><div class="sub">${s}</div></div><button class="sw" role="switch" aria-checked="${!!F[k]}" aria-label="${t}" data-a="toggle" data-k="${k}"></button></div>`;
+const info=(t,s,d)=>`<div class="item"><div class="grow"><div class="lbl${d?' danger':''}">${t}</div><div class="sub">${s}</div></div></div>`;
+const code=id=>{let s='';for(let k=0;k<12;k++)s+=(id.charCodeAt(k%id.length)*(k+7)+k*3)%10;return s.replace(/(\d{3})(\d{3})(\d{3})(\d{3})/,'$1 $2 $3 $4')};
+
+function planSheet(){
+ const T=['Tonight, 8 pm','Tomorrow, 11 am','Sat, 6 pm'],Q=['Coffee','A walk','Dinner'];
+ return `<div class="scrim"><div class="sheet"><div class="grab"></div><h2 class="t2">Propose a plan</h2><p class="sub">Pick a time and a place. ${P[cur].n} can accept or suggest another.</p><p class="sec" style="margin:18px 6px 8px">When</p><div class="planbtns">${T.map(x=>`<button class="chipx${pl.t===x?' on':''}" data-a="plant" data-v="${x}">${x}</button>`).join('')}</div><p class="sec" style="margin:18px 6px 8px">Where</p><div class="planbtns">${Q.map(x=>`<button class="chipx${pl.p===x?' on':''}" data-a="planp" data-v="${x}">${x}</button>`).join('')}</div><div class="stack"><button class="btn primary" data-a="plansend"${pl.t&&pl.p?'':' disabled style="opacity:.4"'}>Send plan</button><button class="btn glass" data-a="plancx">Cancel</button></div></div></div>`;
+}
+function lockHtml(){
+ const t=setup===1?'Choose a passcode':setup===2?'Enter it again':'Enter passcode';
+ const dots=[0,1,2,3].map(i=>`<i class="${i<pin.length?'f':''}"></i>`).join('');
+ const keys=['1','2','3','4','5','6','7','8','9'].map(n=>`<button class="key" data-a="key" data-v="${n}">${n}</button>`).join('')+`<span></span><button class="key" data-a="key" data-v="0">0</button><button class="key del" data-a="del" aria-label="Delete">&#9003;</button>`;
+ return `<div class="lock" role="dialog" aria-label="${t}"><h2 class="t2">${t}</h2><div class="pd">${dots}</div><p class="sub" style="min-height:22px;margin:0">${lmsg}</p><div class="keys">${keys}</div>${setup?'<button class="txtbtn" data-a="setupx">Cancel</button>':''}</div>`;
+}
+function checkPin(){
+ const v=pin;pin='';
+ if(setup===1){pinA=v;setup=2}
+ else if(setup===2){if(v===pinA){pass=v;setup=0;pinA='';flash('Passcode set. ChummaTag locks when you leave the app.')}else{setup=1;pinA='';lmsg='Those did not match. Start again.'}}
+ else if(v===pass){locked=0;lmsg=''}
+ else{lmsg='Wrong passcode. Try again.'}
+ render();
+}
+function securityHtml(){
+ const pr=pass?`<div class="item"><div class="grow"><div class="lbl">Passcode</div><div class="sub">On. Locks when you leave the app.</div></div><button class="txtbtn" data-a="locknow">Lock now</button></div><button class="item" data-a="nopass"><span class="lbl grow danger">Remove passcode</span></button>`:`<div class="item"><div class="grow"><div class="lbl">Passcode</div><div class="sub">Not set. Add one to lock ChummaTag.</div></div><button class="btn sm primary" data-a="setup">Set up</button></div>`;
+ return `<div class="group">${pr}${sw('two','Two-step verification','Ask for a code when signing in on a new device.')}${sw('keyal','Key change alerts','Tell me when a contact gets a new security key.')}${sw('preview','Hide message previews','Notifications say only that a message arrived.')}</div>`+
+ sec('Devices')+`<div class="group">${devs.map((d,i)=>`<div class="item"><div class="grow"><div class="lbl">${d.n}</div><div class="sub">${i?d.t:'This device, current session'}</div></div></div>`).join('')}${devs.length>1?'<button class="item" data-a="signout"><span class="lbl grow danger">Sign out other devices</span></button>':''}</div>`;
+}
+function thread(id){
+ return (msgs[id]||[]).map((x,i)=>{
+  if(x.k==='plan')return `<div class="planc"><p class="k">Proposed by ${x.me?'you':P[id].n}</p><p class="v">${esc(x.t)}</p><p class="k">${esc(x.p)}</p><p class="s">${x.s==='ok'?'<i class="dotl"></i>Confirmed':'Waiting for a reply'}</p></div>`;
+  return `<div class="b ${x.me?'me':'them'}" data-a="react" data-i="${i}" style="position:relative">${esc(x.t)}${x.r?`<span class="rx">${x.r}</span>`:''}</div>`;
+ }).join('');
+}
+function ckCard(id){return ck[id]?`<div class="group" style="margin-bottom:18px"><div class="item"><div class="grow"><div class="lbl">Safety check-in</div><div class="sub">${TR} will be alerted if you do not confirm by ${ck[id]}.</div></div><button class="btn sm primary" data-a="ckok">I'm safe</button></div></div>`:''}
+const POS={arjun:[40,31],meera:[150,39],kavya:[255,22.5],dev:[320,42.5]};
+let scanning=0,scanT=0;
+function scan(){if(!deck.some(k=>!st[k]))addNew();scanning=1;clearTimeout(scanT);scanT=setTimeout(()=>{scanning=0;const n=deck.filter(k=>!st[k]).length;if(n)flash(`Found ${n} ${n>1?'people':'person'} nearby`);render()},3000)}
+function vRadar(){
+ const ids=deck.filter(k=>!st[k]);
+ const blips=ids.map(k=>{const[a,R]=POS[k],x=50+R*Math.sin(a*Math.PI/180),y=50-R*Math.cos(a*Math.PI/180);return `<div class="blip" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;animation-delay:${(a/360*2.6).toFixed(2)}s"><span class="bi">${P[k].n[0]}</span><span class="bn">${P[k].n}</span></div>`}).join('');
+ return hd('Discover','Searching nearby')+`<section class="radar" aria-label="Searching nearby"><i class="ring"></i><i class="ring r2"></i><i class="ring r3"></i><i class="sweep"></i><i class="core"></i>${blips}</section><p class="scan"><span class="dots"><i></i><i></i><i></i></span>Looking for people you crossed paths with</p>`;
+}
+const POOLP={ravi:{n:'Ravi',a:30,b:'Runs a small bakery and hates mornings.',t:['Baking','Trains','Jazz'],m:'Crossed paths just now',h:['#5C6B4E','#1F2719']},anika:{n:'Anika',a:26,b:'Designs posters and collects old maps.',t:['Typography','Maps','Museums'],m:'Crossed paths just now',h:['#7A4E63','#2E1B26']},sana:{n:'Sana',a:28,b:'Writes short stories between shifts.',t:['Writing','Yoga','Tea'],m:'Crossed paths just now',h:['#4E6A7A','#1A2730']},ishaan:{n:'Ishaan',a:33,b:'Climbs walls and plays piano badly.',t:['Climbing','Piano','Cricket'],m:'Crossed paths just now',h:['#6B5A3A','#2A2214']}};
+const POOLK=Object.keys(POOLP);
+Object.assign(P,POOLP);
+Object.assign(POS,{ravi:[200,30],anika:[120,28],sana:[300,34],ishaan:[70,36]});
+function addNew(front){
+ const k=POOLK.find(x=>!st[x]&&!deck.includes(x));
+ if(k){front?deck.unshift(k):deck.push(k);return}
+ const r=Object.keys(P).find(x=>st[x]==='skip');
+ if(r){delete st[r];deck=deck.filter(x=>x!==r);front?deck.unshift(r):deck.push(r)}
+}
+function endChat(id,why){
+ const n=P[id].n;
+ delete msgs[id];delete timer[id];delete ver[id];delete unread[id];delete ck[id];
+ st[id]=why;
+ if(cur===id)cur=null;
+ view=tab='discover';sheet=0;mm=null;planC=0;draft='';
+ addNew(1);
+ scan();
+ flash(why==='blocked'?`Blocked ${n}. The chat is deleted for both of you.`:`Chat ended. The messages are deleted for both of you.`);
+}
+function vDiscover(){
+ if(F.paused)return vDiscoverCards();
+ if(scanning)return vRadar();
+ if(!deck.some(k=>!st[k]))return hd('Discover','Nobody nearby right now')+empty('New people appear as you cross paths. Scan again when you are somewhere busy.','All caught up')+'<div class="stack"><button class="btn glass" data-a="rescan">Scan again</button></div>';
+ return vDiscoverCards();
+}
+function vDiscoverCards(){
+ if(F.paused)return hd('Discover','Discovery is paused')+empty('Nobody new can tag you while discovery is paused. Your chats stay open.','Quiet for now')+'<div class="stack"><button class="btn primary" data-a="resume">Turn on discovery</button></div>';
+ const id=deck.find(k=>!st[k]);
+ if(!id)return hd('Discover','Nobody nearby yet')+empty('New people appear as you cross paths. Keep discovery on for your next meetup.','All caught up');
+ const p=P[id];
+ return hd('Discover',p.inb?'Tagged you first':'Someone you crossed paths with')+`<article class="tag" aria-label="${p.n}"><h2 class="name">${p.n}<span class="age">${p.a}</span></h2><p class="bio">${p.b}</p><div class="chips">${p.t.map(x=>`<span class="chip">${x}</span>`).join('')}</div><p class="live"><i class="pulse"></i>${p.m}</p></article><div class="acts"><button class="btn glass" data-a="skip" data-id="${id}">Skip</button><button class="btn primary" data-a="tag" data-id="${id}">Tag</button></div>`;
+}
+function vTags(){
+ const inb=Object.keys(P).filter(k=>P[k].inb&&!st[k]),out=Object.keys(st).filter(k=>st[k]==='out');
+ return hd('Tags','Who tagged you, and who you tagged.')+sec('Tagged you')+(inb.length?`<div class="group">${inb.map(k=>`<div class="item">${av(k)}<div class="grow"><div class="lbl">${P[k].n}</div><div class="sub">Tagged you first</div></div><button class="btn sm glass" data-a="skip" data-id="${k}">Skip</button><button class="btn sm primary" data-a="tag" data-id="${k}">Tag back</button></div>`).join('')}</div>`:empty('Nobody has tagged you yet.'))+sec('You tagged')+(out.length?`<div class="group">${out.map(k=>`<div class="item">${av(k)}<div class="grow"><div class="lbl">${P[k].n}</div><div class="sub">Waiting for a tag back</div></div></div>`).join('')}</div>`:empty('People you tag show up here.'));
+}
+function vChats(){
+ const ms=Object.keys(st).filter(k=>st[k]==='match'),H=hd('Chats','One-on-one and end-to-end encrypted.');
+ if(!ms.length)return H+empty('Tag someone who tagged you first. When you both tag, you can say hello here.','No conversations yet');
+ return H+`<div class="group" style="margin-top:18px">${ms.map(k=>{const L=(msgs[k]||[]).slice(-1)[0];return `<button class="item" data-a="open" data-id="${k}">${av(k)}<div class="grow"><div class="lbl">${P[k].n}</div><div class="sub clip">${L?(F.preview&&!L.me?'New message':esc(L.t)):'Say hello to start the conversation'}</div></div>${unread[k]?`<span class="count">${unread[k]}</span>`:''}</button>`}).join('')}</div>`;
+}
+function vChat(){
+ const p=P[cur],m=msgs[cur]||[],t=timer[cur];
+ return `<div class="chatwrap"><header class="top chead"><button class="iconbtn" data-a="back" aria-label="Back to chats">${S('back')}</button><div class="grow who">${av(cur,40)}<div class="lbl">${p.n}</div><div class="status"><i class="dotl"></i>${ver[cur]?'Verified in person':'End-to-end encrypted'}</div></div><button class="iconbtn" data-a="more" aria-label="Chat options">${S('more')}</button></header><div class="chatbody" id="chatbody">${ckCard(cur)}<p class="cap">One to one, text only. If either of you blocks or is not interested, the chat is deleted for both.</p>${t&&t!=='Off'?`<p class="cap">Messages disappear after ${t}</p>`:''}${m.length?`<div class="thread">${thread(cur)}</div>`:`<div class="stack">${ICE.map(x=>`<button class="ice" data-a="ice" data-t="${esc(x)}">${esc(x)}</button>`).join('')}</div>`}</div><div class="composer"><input id="composer" class="field" placeholder="Message ${p.n}" aria-label="Message ${p.n}" value="${esc(draft)}" autocomplete="off" enterkeyhint="send"><button class="send" data-a="send" aria-label="Send">${S('send')}</button></div></div>`;
+}
+function vVerify(){
+ const p=P[cur];
+ return `<header class="top"><button class="iconbtn" data-a="chat" aria-label="Back">${S('back')}</button></header>`+hd('Compare the code',`Read these numbers together with ${p.n}, in person.`)+`<div class="group" style="margin-top:20px"><p class="code">${code(cur)}</p><p class="sub ctr" style="padding:0 18px 22px">Both phones should show the same numbers.</p></div><div class="stack"><button class="btn primary" data-a="confirm">They match</button><button class="btn glass" data-a="chat">Not now</button></div>`;
+}
+function vProfile(){
+ const bl=Object.keys(st).filter(k=>st[k]==='blocked').length;
+ return hd('You')+`<div class="group" style="margin-top:18px"><div class="item"><span class="av" style="--a:#5B6170;--b:#2A2E38;width:58px;height:58px;font-size:21px">S</span><div class="grow"><div class="lbl" style="font-size:18px">Sam, 26</div><div class="sub">Here for slow coffee and good conversation.</div></div></div></div>`+
+ sec('Discovery')+`<div class="group">${sw('paused','Pause discovery','Nobody new can tag you. Chats stay open.')}</div>`+
+ sec('Privacy')+`<div class="group">${sw('read','Read receipts','Show when you have read a message.')}</div>`+
+ sec('Safety')+`<div class="group">${sw('trust','Meetup sharing',`Share plans with ${TR}, only when you choose.`)}${info('Blocked people',bl?bl+' blocked':'None right now')}${info('Emergency','Call 112 if you feel unsafe.',1)}</div>`+
+ sec('Security')+securityHtml()+sec('Appearance')+`<div class="group">${sw('light','Light theme','Brighter surfaces for daytime.')}</div>`;
+}
+function sheetHtml(){
+ const v=timer[cur]||'Off',n=P[cur].n;
+ return `<div class="scrim"><div class="sheet"><div class="grab"></div><p class="sec" style="margin:0 6px 10px">Disappearing messages</p><div class="opts">${['Off','1 hour','24 hours','7 days'].map(x=>`<button class="opt${x===v?' on':''}" data-a="timer" data-v="${x}">${x}</button>`).join('')}</div><div class="group" style="margin-top:16px"><button class="item" data-a="planopen"><span class="lbl grow">Propose a plan</span></button><button class="item" data-a="ckstart"><span class="lbl grow">Start a safety check-in</span></button><button class="item" data-a="verify"><span class="lbl grow">Verify in person</span></button><button class="item" data-a="plan"><span class="lbl grow">Share meetup with ${TR}</span></button><button class="item" data-a="pass"><span class="lbl grow">Not interested</span></button><button class="item" data-a="block"><span class="lbl grow danger">Block ${n}</span></button><button class="item" data-a="report"><span class="lbl grow danger">Report</span></button></div><button class="btn glass" style="margin-top:12px" data-a="sheetx">Cancel</button></div></div>`;
+}
+function matchModal(){
+ const p=P[mm];
+ return `<div class="scrim mid"><div class="halo"></div><div class="mutual"><div class="pair"><span class="mini">S</span><span class="mini">${p.n[0]}</span></div><h2 class="t1">You tagged each other.</h2><p class="sub">Say hello while the moment is fresh.</p><div class="stack"><button class="btn primary" data-a="sayhi" data-id="${mm}">Say hello</button><button class="txtbtn" data-a="closematch">Keep discovering</button></div></div></div>`;
+}
+function snack(){return `<div class="snack" role="status"><span>Skipped ${P[undo].n}</span><button class="txtbtn strong" data-a="undo">Undo</button></div>`}
+function layer(){return (note?`<div class="toast" role="status">${esc(note)}</div>`:'')+(mm?matchModal():'')+(sheet?sheetHtml():'')+(undo&&!mm?snack():'')+(planC?planSheet():'')+((locked||setup)?lockHtml():'')}
+function paint(){$('#layer').innerHTML=layer()}
+function flash(msg){note=msg;clearTimeout(tt);tt=setTimeout(()=>{note='';paint()},2600)}
+function render(){
+ const V={discover:vDiscover,tags:vTags,chats:vChats,profile:vProfile,chat:vChat,verify:vVerify};
+ const keep=document.activeElement&&document.activeElement.id==='composer';
+ $('#app').dataset.full=(view==='chat'||view==='verify')?'1':'0';
+ $('#screen').innerHTML=V[view]();
+ $('#dock').style.setProperty('--i',TABS.findIndex(x=>x[0]===tab));$('#tabs').innerHTML=TABS.map(([k,l])=>{const n=k==='tags'?Object.keys(P).filter(x=>P[x].inb&&!st[x]).length:0;return `<button data-a="tab" data-k="${k}"${tab===k?' aria-current="page"':''}>${S(k)}${n?`<b class="bd">${n}</b>`:''}${l}</button>`}).join('');
+ paint();
+ if(view==='chat'){const cb=$('#chatbody');if(cb)cb.scrollTop=cb.scrollHeight}
+ if(keep||refocus){const c=$('#composer');if(c){c.focus();const e=c.value.length;c.setSelectionRange(e,e)}refocus=0}
+}
+function act(a,d){
+ const id=d.id,k=d.k,p=P[id];
+ switch(a){
+ case'tab':view=tab=k;note='';sheet=0;if(k==='discover')scan();break;
+ case'tag':if(p.inb){st[id]='match';mm=id}else{st[id]='out';flash(`Tagged ${p.n}. You will see it under Tags if they tag back.`)}if(undo===id)undo=null;break;
+ case'skip':st[id]='skip';undo=id;setTimeout(()=>{if(undo===id){undo=null;paint()}},5000);break;
+ case'undo':delete st[undo];undo=null;break;
+ case'resume':F.paused=0;scan();break;
+ case'sayhi':case'open':cur=id;mm=null;view='chat';tab='chats';unread[id]=0;draft='';note='';break;
+ case'planopen':sheet=0;planC=1;pl={t:'',p:''};break;
+ case'plant':pl.t=d.v;break;
+ case'planp':pl.p=d.v;break;
+ case'plancx':planC=0;break;
+ case'plansend':{const w=cur;msgs[w]=msgs[w]||[];msgs[w].push({me:1,k:'plan',t:pl.t,p:pl.p,s:'wait'});planC=0;pl={t:'',p:''};setTimeout(()=>{const L=msgs[w].filter(x=>x.k==='plan').pop();if(L)L.s='ok';msgs[w].push({me:0,t:'Works for me. See you then.'});render()},1600);break}
+ case'ckstart':sheet=0;if(F.trust){ck[cur]='10:30 pm';flash(`Check-in set. ${TR} will be alerted if you do not confirm by 10:30 pm.`)}else flash('Turn on meetup sharing under You first.');break;
+ case'ckok':delete ck[cur];flash(`${TR} knows you are safe.`);break;
+ case'react':{const x=(msgs[cur]||[])[+d.i];if(x&&!x.k)x.r=x.r?'':'\u2665';break}
+ case'key':if(pin.length<4){pin+=d.v;lmsg='';if(pin.length===4)setTimeout(checkPin,150)}break;
+ case'del':pin=pin.slice(0,-1);break;
+ case'setup':setup=1;pin='';pinA='';lmsg='';sheet=0;break;
+ case'setupx':setup=0;pin='';pinA='';lmsg='';break;
+ case'locknow':locked=1;pin='';lmsg='';break;
+ case'nopass':pass=null;locked=0;setup=0;flash('Passcode removed.');break;
+ case'signout':devs=devs.slice(0,1);flash('Other devices signed out.');break;
+ case'rescan':scan();break;
+ case'closematch':mm=null;break;
+ case'back':view=tab='chats';sheet=0;break;
+ case'chat':view='chat';break;
+ case'verify':view='verify';sheet=0;break;
+ case'confirm':ver[cur]=1;view='chat';flash(`Verified. Your conversation with ${P[cur].n} is confirmed in person.`);break;
+ case'ice':draft=d.t;break;
+ case'send':{const t=draft.trim();if(!t)break;const w=cur;(msgs[w]=msgs[w]||[]).push({me:1,t});draft='';refocus=1;setTimeout(()=>{msgs[w].push({me:0,t:REPLY[msgs[w].length%REPLY.length]});if(!(view==='chat'&&cur===w))unread[w]=(unread[w]||0)+1;render()},1400);break}
+ case'more':sheet=1;break;
+ case'sheetx':sheet=0;break;
+ case'timer':timer[cur]=d.v;sheet=0;flash(d.v==='Off'?'Disappearing messages are off.':`Messages now disappear after ${d.v}.`);break;
+ case'plan':sheet=0;flash(F.trust?`Meetup shared with ${TR}. You can stop any time.`:'Turn on meetup sharing under You first.');break;
+ case'block':sheet=0;endChat(cur,'blocked');break;
+ case'pass':sheet=0;endChat(cur,'passed');break;
+ case'report':sheet=0;flash('Report sent. Our safety team will review it.');break;
+ case'toggle':F[k]=F[k]?0:1;if(k==='light')document.documentElement.dataset.theme=F.light?'light':'dark';break;
+ }
+ render();
+}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(t)act(t.dataset.a,t.dataset)});
+document.addEventListener('input',e=>{if(e.target.id==='composer')draft=e.target.value});
+document.addEventListener('keydown',e=>{if(e.target.id==='composer'&&e.key==='Enter'&&draft.trim()){e.preventDefault();act('send',{})}});
+document.addEventListener('visibilitychange',()=>{document.body.classList.toggle('hidden',document.hidden);if(document.hidden&&pass&&F.lockOn){locked=1;pin=''}paint()});
+if(window.visualViewport){const f=()=>document.documentElement.style.setProperty('--vh',visualViewport.height+'px');visualViewport.addEventListener('resize',f);f()}
+scan();
+render();
+</script>
+</body>
+</html>

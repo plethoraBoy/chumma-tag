@@ -21,17 +21,21 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let p = ui::palette(dark);
     let [top, right, bottom, left] = cx.safe_area();
     let keyboard = cx.keyboard_inset();
-    let content = match state.screen {
-        Screen::Phone => phone(state, &p),
-        Screen::Otp => otp(state, &p),
-        Screen::Birthdate => birthdate(state, &p),
-        Screen::ProfileSetup => profile_setup(state, &p),
-        Screen::Interests => interests(state, &p),
-        Screen::Emergency => emergency(state, &p),
-        Screen::Main => match state.open_conversation {
-            Some(_) => chat_thread(state, &p),
-            None => main_tabs(state, &p),
-        },
+    let content = if state.locked {
+        lock_screen(state, &p)
+    } else {
+        match state.screen {
+            Screen::Phone => phone(state, &p),
+            Screen::Otp => otp(state, &p),
+            Screen::Birthdate => birthdate(state, &p),
+            Screen::ProfileSetup => profile_setup(state, &p),
+            Screen::Interests => interests(state, &p),
+            Screen::Emergency => emergency(state, &p),
+            Screen::Main => match state.open_conversation {
+                Some(_) => chat_thread(state, &p),
+                None => main_tabs(state, &p),
+            },
+        }
     };
     col()
         .w_full()
@@ -48,6 +52,45 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 // Shared bits
 // ---------------------------------------------------------------------------
 
+fn lock_screen(state: &State, p: &Palette) -> El {
+    let mut card = ui::feature_card("lock", p)
+        .child(ui::title("Enter passcode", p))
+        .child(ui::caption("ChummaTag is locked. Enter your passcode to continue.", p).w_full())
+        .child(
+            ui::field(
+                &state.passcode_input,
+                "passcode-input",
+                "Passcode",
+                "Enter passcode",
+                p,
+            )
+            .on_edit(|s: &mut State| &mut s.passcode_input)
+            .secure(),
+        );
+    if let Some(err) = &state.lock_error {
+        card = card.child(ui::banner(err, true, p));
+    }
+    card = card.child(
+        ui::primary_button("Unlock", "unlock", p).on_press(|s: &mut State| {
+            s.unlock_with_passcode();
+        }),
+    );
+    ui::scroll_column("lock-screen")
+        .px(18.0)
+        .pt(40.0)
+        .pb(24.0)
+        .gap(16.0)
+        .child(
+            col()
+                .w_full()
+                .center()
+                .gap(14.0)
+                .child(ui::brand_mark(64.0, p))
+                .child(text("ChummaTag").font(ui::WORDMARK).color(p.text)),
+        )
+        .child(card)
+}
+
 fn notices(state: &State, p: &Palette) -> Option<El> {
     if let Some(error) = &state.error {
         Some(ui::banner(error, true, p))
@@ -63,7 +106,7 @@ fn server_field(state: &State, p: &Palette) -> El {
         &state.base_url,
         "base-url",
         "API server",
-        "http://127.0.0.1:8080",
+        "http://127.0.0.1:18080",
         p,
     )
     .h(48.0)
@@ -71,14 +114,7 @@ fn server_field(state: &State, p: &Palette) -> El {
 }
 
 /// Onboarding shell: brand row, step progress, a two-line hero and the form.
-fn auth_shell(
-    p: &Palette,
-    step: usize,
-    line: &str,
-    accent: &str,
-    sub: &str,
-    content: El,
-) -> El {
+fn auth_shell(p: &Palette, step: usize, line: &str, accent: &str, sub: &str, content: El) -> El {
     col()
         .w_full()
         .h_full()
@@ -101,7 +137,13 @@ fn auth_shell(
                         .gap(8.0)
                         .child(ui::step_progress(step, p))
                         .child(text(line).font(ui::DISPLAY).color(p.text).wrap().w_full())
-                        .child(text(accent).font(ui::DISPLAY).color(p.brand).wrap().w_full())
+                        .child(
+                            text(accent)
+                                .font(ui::DISPLAY)
+                                .color(p.brand)
+                                .wrap()
+                                .w_full(),
+                        )
                         .child(ui::caption(sub, p).w_full().pt(2.0)),
                 )
                 .child(content),
@@ -122,7 +164,7 @@ fn platform_name() -> &'static str {
 // Sign-in and onboarding
 // ---------------------------------------------------------------------------
 
-fn submit_phone(s: &mut State) {
+fn request_otp(s: &mut State) {
     // Be liberal in what we accept: spaces, dashes and parentheses are
     // formatting, not part of the number.
     let phone: String = s
@@ -151,27 +193,13 @@ fn phone(state: &State, p: &Palette) -> El {
     }
     bottom = bottom
         .child(
-            row().w_full().gap(8.0).center_y()
-                .padding(5.0)
-                .radius(18.0)
-                .fill(p.surface)
-                .border(1.0, p.border)
-                .child(
-                    ui::field(&state.phone, "phone", "Phone number", "+1 555 010 9999", p)
-                        .grow(1.0)
-                        .h(52.0)
-                        .radius(14.0)
-                        .on_edit(|s: &mut State| &mut s.phone)
-                        .on_submit(|s: &mut State, _| submit_phone(s)),
-                )
-                .child(
-                    ui::pressable(
-                        el().key("send-code").label("Send code").w(52.0).h(52.0).center().radius(14.0)
-                            .fill(p.brand)
-                            .child(icon(&ui::ICON_ARROW_RIGHT, 20.0).color(p.on_brand)),
-                    )
-                    .on_press(|s: &mut State| submit_phone(s)),
-                ),
+            ui::field(&state.phone, "phone", "Phone number", "+1 555 010 9999", p)
+                .on_edit(|s: &mut State| &mut s.phone)
+                .on_submit(|s: &mut State, _| request_otp(s)),
+        )
+        .child(
+            ui::primary_button("Send code", "send-code", p)
+                .on_press(|s: &mut State| request_otp(s)),
         );
     if cfg!(debug_assertions) {
         bottom = bottom
@@ -183,27 +211,19 @@ fn phone(state: &State, p: &Palette) -> El {
         .gap(18.0)
         .child(row().w_full().child(ui::brand_row(p)))
         .child(
-            col().w_full().grow(1.0).center().gap(13.0)
-                .child(
-                    el().w(88.0).h(88.0).radius(26.0).fill(p.brand)
-                        .shadow(14.0, 30.0, p.shadow)
-                        .center()
-                        .child(text("C").font(ui::DISPLAY).color(p.on_brand)),
-                )
-                .child(ui::eyebrow("REAL-WORLD CONNECTIONS", p))
-                .child(
-                    text("Meet people nearby.")
-                        .font(ui::DISPLAY)
-                        .color(p.text)
-                        .wrap()
-                        .w_full(),
-                )
+            col().w_full().grow(1.0).center().gap(12.0)
+                .child(ui::display("Cross paths. Then talk.", p))
                 .child(
                     ui::caption(
-                        "Anonymous until you both Tag. Your profile stays private until a mutual connection.",
+                        "Your number signs you in. You stay anonymous until you and someone you crossed paths with both Tag.",
                         p,
                     )
                     .w_full(),
+                )
+                .child(
+                    row().gap(8.0).center_y().pt(6.0)
+                        .child(ui::dot(p.mint))
+                        .child(ui::micro("Private by default. One to one, always.", p)),
                 ),
         )
         .child(bottom)
@@ -228,19 +248,20 @@ fn submit_otp(s: &mut State) {
         )],
     );
 }
+/// A quiet text-only action for secondary choices under a form.
+fn text_action(label: &str, key: &str, p: &Palette) -> El {
+    ui::pressable(
+        el().key(key.to_string())
+            .w_full()
+            .h(44.0)
+            .center()
+            .radius(10.0)
+            .child(text(label.to_string()).font(ui::BUTTON_SM).color(p.muted)),
+    )
+}
+
 fn otp(state: &State, p: &Palette) -> El {
-    let mut card = ui::feature_card("auth", p)
-        .child(ui::heading("Enter your code", p))
-        .child(
-            ui::caption(
-                format!(
-                    "Sent to {}. Local development prints it in the server log.",
-                    state.phone.text.trim()
-                ),
-                p,
-            )
-            .w_full(),
-        );
+    let mut card = ui::feature_card("auth", p);
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
@@ -251,31 +272,48 @@ fn otp(state: &State, p: &Palette) -> El {
                 .on_submit(|s: &mut State, _| submit_otp(s)),
         )
         .child(ui::primary_button("Verify", "verify", p).on_press(|s: &mut State| submit_otp(s)))
+        .child(ui::divider(p))
         .child(
-            ui::secondary_button("Use a different number", "change-number", p).on_press(
-                |s: &mut State| {
-                    s.screen = Screen::Phone;
-                    s.error = None;
-                },
-            ),
+            text_action("Send a new code", "resend-code", p)
+                .on_press(|s: &mut State| request_otp(s)),
+        )
+        .child(
+            text_action("Use a different number", "change-number", p).on_press(|s: &mut State| {
+                s.screen = Screen::Phone;
+                s.error = None;
+            }),
         );
-    auth_shell(
-        p,
-        2,
-        "Check your texts.",
-        "One code. That's it.",
-        "We never ask for a password.",
-        card,
-    )
+    col()
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(18.0)
+        .child(row().w_full().child(ui::brand_row(p)))
+        .child(
+            ui::scroll_column("otp-scroll")
+                .gap(18.0)
+                .pb(12.0)
+                .child(
+                    col()
+                        .w_full()
+                        .gap(8.0)
+                        .child(ui::display("Check your texts.", p))
+                        .child(
+                            ui::caption(
+                                format!("We sent a six-digit code to {}.", state.phone.text.trim()),
+                                p,
+                            )
+                            .w_full(),
+                        ),
+                )
+                .child(card)
+                .child(ui::micro("We never ask for a password.", p)),
+        )
 }
 
 fn submit_birthdate(s: &mut State) {
     // Accept the common separators; the API wants YYYY-MM-DD.
-    let value = s
-        .birthdate
-        .text
-        .trim()
-        .replace(['/', '.', ' '], "-");
+    let value = s.birthdate.text.trim().replace(['/', '.', ' '], "-");
     if value.len() != 10 {
         s.error = Some("Use the format YYYY-MM-DD.".into());
         return;
@@ -347,8 +385,14 @@ fn profile_setup(state: &State, p: &Palette) -> El {
     }
     card = card
         .child(
-            ui::field(&state.display_name, "display-name", "Display name", "Aria", p)
-                .on_edit(|s: &mut State| &mut s.display_name),
+            ui::field(
+                &state.display_name,
+                "display-name",
+                "Display name",
+                "Aria",
+                p,
+            )
+            .on_edit(|s: &mut State| &mut s.display_name),
         )
         .child(
             ui::field_tall(
@@ -422,6 +466,7 @@ fn interests(state: &State, p: &Palette) -> El {
         let label = format!("{} {}", interest.emoji, interest.label);
         chips = chips.child(
             ui::chip(label, selected, p)
+                .h(44.0)
                 .key(format!("interest-{id}"))
                 .on_press(move |s: &mut State| toggle_interest(s, &id)),
         );
@@ -429,9 +474,7 @@ fn interests(state: &State, p: &Palette) -> El {
     if state.interests_catalog.is_empty() {
         chips = chips.child(ui::caption("Loading interests…", p));
     }
-    let mut card = ui::feature_card("auth", p)
-        .child(ui::heading("What are you into?", p))
-        .child(ui::caption("Shared interests are what cards show before a match.", p).w_full());
+    let mut card = ui::feature_card("auth", p);
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
@@ -484,59 +527,46 @@ fn main_tabs(state: &State, p: &Palette) -> El {
     col()
         .w_full()
         .h_full()
-        .child(app_header(state, p))
         .child(content)
         .child(tab_bar(state, p))
 }
 
-fn app_header(state: &State, p: &Palette) -> El {
-    let name = state
-        .me()
-        .and_then(|session| session.user.display_name.clone())
-        .unwrap_or_else(|| "ChummaTag".to_string());
-    row()
-        .w_full()
-        .px(18.0)
-        .pt(14.0)
-        .pb(10.0)
-        .gap(12.0)
-        .center_y()
-        .child(ui::avatar(&name, 44.0, p))
-        .child(
-            col()
-                .grow(1.0)
-                .gap(2.0)
-                .child(ui::eyebrow("YOUR CHUMMATAG", p))
-                .child(
-                    text(name.clone())
-                        .font(ui::HEADING)
-                        .color(p.text)
-                        .truncate(),
-                ),
-        )
-        .child(if state.busy {
-            ui::outline_pill("Syncing", p)
-        } else if state.device_pending {
-            ui::outline_pill("Device review", p)
-        } else {
-            el()
-        })
+fn unread_total(state: &State) -> i64 {
+    state
+        .conversations
+        .iter()
+        .map(|conversation| conversation.unread_count)
+        .sum()
 }
 
-/// Floating bottom dock: icon-only tabs, the active one a filled circle.
+/// Icon with an optional green count badge pinned to its corner.
+fn tab_icon(glyph: &'static rune::Icon, active: bool, badge: Option<i64>, p: &Palette) -> El {
+    let mut stack = el().w(32.0).h(24.0).child(
+        el().absolute(2.0, 2.0)
+            .w(22.0)
+            .h(22.0)
+            .center()
+            .child(icon(glyph, 20.0).color(if active { p.on_brand } else { p.muted })),
+    );
+    if let Some(count) = badge.filter(|count| *count > 0) {
+        stack = stack.child(el().absolute(17.0, 0.0).child(ui::badge(count, p)));
+    }
+    stack
+}
+
+/// Floating bottom dock: four labeled targets, the active one a white pill.
 fn tab_bar(state: &State, p: &Palette) -> El {
     let mut dock = row()
         .w_full()
-        .h(82.0)
-        .padding(9.0)
-        .gap(2.0)
+        .h(72.0)
+        .padding(7.0)
+        .gap(4.0)
         .center_y()
-        .radius(26.0)
-        .fill(p.surface_alt)
+        .radius(999.0)
+        .fill(p.surface)
         .border(1.0, p.border)
-        .shadow(14.0, 34.0, p.shadow)
-        .continuous_corners()
-        .justify_between();
+        .shadow(24.0, 12.0, p.shadow)
+        .continuous_corners();
     for tab in [Tab::Discover, Tab::Matches, Tab::Chats, Tab::Profile] {
         let active = state.tab == tab;
         let glyph = match tab {
@@ -545,145 +575,217 @@ fn tab_bar(state: &State, p: &Palette) -> El {
             Tab::Chats => &ui::ICON_CHATS,
             Tab::Profile => &ui::ICON_PROFILE,
         };
-        dock = dock.child(
+        let badge = match tab {
+            Tab::Matches => Some(state.matches.len() as i64),
+            Tab::Chats => Some(unread_total(state)),
+            _ => None,
+        };
+        let inner = if active {
+            row()
+                .h(58.0)
+                .px(12.0)
+                .gap(8.0)
+                .center()
+                .radius(999.0)
+                .fill(p.brand)
+                .motion(Spring::SNAPPY)
+                .child(tab_icon(glyph, true, badge, p))
+                .child(text(tab.label()).font(ui::NAV).color(p.on_brand))
+        } else {
             col()
-                .w_full()
+                .h(58.0)
                 .gap(4.0)
                 .center()
-                .child(ui::pressable(
-                    el()
-                        .key(format!("tab-{}", tab.label()))
-                        .w(46.0)
-                        .h(42.0)
-                        .center()
-                        .radius(15.0)
-                        .fill(if active { p.brand } else { Color::TRANSPARENT })
-                        .border(
-                            1.0,
-                            if active {
-                                p.on_brand.alpha(0.18)
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                        )
-                        .motion(Spring::SNAPPY)
+                .child(tab_icon(glyph, false, badge, p))
+                .child(text(tab.label()).font(ui::NAV).color(p.faint))
+        };
+        dock = dock.child(
+            el().grow(1.0).center().child(
+                ui::pressable(
+                    inner
+                        .key(format!("tab-{tab:?}"))
                         .role("button")
-                        .label(tab.label())
-                        .child(
-                            icon(glyph, 19.0)
-                                .color(if active { p.on_brand } else { p.muted }),
-                        )
-                        .on_press(move |s: &mut State| s.switch_tab(tab)),
-                ))
-                .child(
-                    text(tab.label())
-                        .font(ui::NAV)
-                        .color(if active { p.text } else { p.faint }),
-                ),
+                        .label(tab.label()),
+                )
+                .on_press(move |s: &mut State| s.switch_tab(tab)),
+            ),
         );
     }
-    col().w_full().px(18.0).pt(6.0).pb(12.0).child(dock)
+    col().w_full().px(18.0).pt(8.0).pb(10.0).child(dock)
 }
 
 // ---------------------------------------------------------------------------
 // Discover
 // ---------------------------------------------------------------------------
 
-/// Concentric radar rings: you in the middle, one nearby profile at a time.
-fn radar(p: &Palette) -> El {
-    el().w(172.0)
-        .h(172.0)
-        .radius(86.0)
-        .border(1.0, p.border)
-        .center()
-        .child(
-            el().w(122.0)
-                .h(122.0)
-                .radius(61.0)
-                .border(1.0, p.border_strong)
-                .center()
-                .child(
-                    el().w(82.0)
-                        .h(82.0)
-                        .radius(41.0)
-                        .shadow(10.0, 26.0, p.shadow)
-                        .center()
-                        .child(ui::avatar("You", 82.0, p)),
-                ),
-        )
-        // One nearby profile only: the next person you cross paths with.
-        .child(
-            el().absolute(126.0, 16.0)
-                .w(48.0)
-                .h(48.0)
-                .radius(24.0)
-                .border(3.0, p.surface)
-                .center()
-                .child(ui::avatar("?", 42.0, p)),
-        )
-        .child(
+/// Concentric radar rings with a sweeping beam while discovery is live.
+fn radar(p: &Palette, active: bool) -> El {
+    let size = 264.0;
+    let mut shell = el().w(size).h(size).center();
+    for (diameter, border) in [
+        (size, p.border),
+        (192.0, p.border),
+        (120.0, p.border_strong),
+    ] {
+        let inset = (size - diameter) / 2.0;
+        shell = shell.child(
+            el().absolute(inset, inset)
+                .w(diameter)
+                .h(diameter)
+                .radius(diameter / 2.0)
+                .border(1.0, border),
+        );
+    }
+    if active {
+        shell = shell.child(
             el().absolute(0.0, 0.0)
-                .w(172.0)
-                .h(172.0)
-                .radius(86.0)
+                .w(size)
+                .h(size)
                 .looping(LoopSpec::rotation(6.0))
-                .child(
-                    el().absolute(150.0, 82.0)
-                        .w(6.0)
-                        .h(6.0)
-                        .radius(3.0)
-                        .fill(p.butter),
-                ),
-        )
+                .child(icon(&ui::ICON_SWEEP, size).color(p.mint)),
+        );
+    }
+    shell.child(el().w(12.0).h(12.0).radius(6.0).fill(p.mint))
+}
+
+fn searching_caption(p: &Palette) -> El {
+    row()
+        .w_full()
+        .justify_center()
+        .center_y()
+        .gap(7.0)
+        .child(ui::dot(p.mint))
+        .child(ui::dot(p.mint.alpha(0.5)))
+        .child(ui::dot(p.mint.alpha(0.22)))
         .child(
-            el().absolute(26.0, 100.0)
-                .w(9.0)
-                .h(9.0)
-                .radius(4.5)
-                .fill(p.butter),
+            text("Looking for people you crossed paths with")
+                .font(ui::CAPTION)
+                .color(p.muted),
+        )
+}
+
+fn start_discovery(s: &mut State) {
+    s.request(
+        Action::StartSession,
+        vec![PendingCall::post("/v1/discovery/sessions", json!({}))],
+    );
+}
+
+fn stop_discovery(s: &mut State) {
+    s.request(
+        Action::StopSession,
+        vec![PendingCall::post("/v1/discovery/sessions/stop", json!({}))],
+    );
+}
+
+fn refresh_cards(s: &mut State) {
+    s.request(
+        Action::LoadCards,
+        vec![PendingCall::get("/v1/discovery/cards")],
+    );
+}
+
+/// Who this person is looking for: the saved age range, editable in place.
+fn age_filter(state: &State, p: &Palette) -> El {
+    if state.editing_age {
+        return col()
+            .w_full()
+            .gap(10.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        ui::field(&state.age_min, "age-min", "Minimum age", "18", p)
+                            .grow(1.0)
+                            .h(48.0)
+                            .on_edit(|s: &mut State| &mut s.age_min),
+                    )
+                    .child(text("to").font(ui::CAPTION).color(p.muted))
+                    .child(
+                        ui::field(&state.age_max, "age-max", "Maximum age", "99", p)
+                            .grow(1.0)
+                            .h(48.0)
+                            .on_edit(|s: &mut State| &mut s.age_max),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        ui::secondary_button("Cancel", "age-cancel", p)
+                            .grow(1.0)
+                            .h(44.0)
+                            .on_press(|s: &mut State| s.cancel_age_edit()),
+                    )
+                    .child(
+                        ui::primary_button("Save range", "age-save", p)
+                            .grow(1.0)
+                            .h(44.0)
+                            .on_press(|s: &mut State| s.save_age_range()),
+                    ),
+            );
+    }
+    el().w_full()
+        .h(62.0)
+        .px(16.0)
+        .center()
+        .radius(999.0)
+        .fill(p.surface)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(ui::micro("Looking for", p))
+                        .child(
+                            text(format!(
+                                "Ages {}–{}",
+                                state.age_min.text.trim(),
+                                state.age_max.text.trim()
+                            ))
+                            .font(ui::BODY_STRONG)
+                            .color(p.text),
+                        ),
+                )
+                .child(
+                    ui::small_button("Change", "age-edit", p)
+                        .on_press(|s: &mut State| s.begin_age_edit()),
+                ),
         )
 }
 
 fn discover(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("discover")
-        .px(18.0)
-        .pt(6.0)
+        .px(20.0)
+        .pt(10.0)
         .pb(12.0)
-        .gap(16.0);
-    column = column.child(
-        row()
-            .w_full()
-            .justify_between()
-            .items_end()
-            .child(
-                col()
-                    .gap(4.0)
-                    .grow(1.0)
-                    .child(ui::eyebrow("CROSS PATHS, NOT PROFILES", p))
-                    .child(ui::title("Discover", p)),
-            )
-            .child(if state.discovering {
-                ui::pill("Live", p)
-            } else {
-                ui::outline_pill("Off", p)
-            }),
-    );
+        .gap(18.0);
+    let subtitle = if !state.discovering {
+        "Crossed paths, not profiles."
+    } else if state.cards.is_empty() {
+        "Searching nearby"
+    } else {
+        "Someone crossed your path"
+    };
+    column = column.child(ui::screen_title("Discover", Some(subtitle), None, p));
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
+    column = column.child(age_filter(state, p));
 
     if !state.discovering {
         return column
+            .child(col().w_full().pt(10.0).pb(4.0).center().child(radar(p, false)))
             .child(
                 ui::feature_card("consent", p)
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_center()
-                            .pt(6.0)
-                            .pb(4.0)
-                            .child(radar(p)),
-                    )
                     .child(ui::heading("Crossed paths with someone?", p))
                     .child(
                         ui::caption(
@@ -694,222 +796,210 @@ fn discover(state: &State, p: &Palette) -> El {
                     )
                     .child(
                         ui::primary_button("Start discovering", "start-session", p)
-                            .on_press(|s: &mut State| {
+                            .on_press(|s: &mut State| start_discovery(s)),
+                    ),
+            )
+            .child(
+                ui::small_button("Refresh cards", "refresh-cards", p)
+                    .self_start()
+                    .on_press(|s: &mut State| refresh_cards(s)),
+            );
+    }
+
+    if state.cards.is_empty() {
+        column = column
+            .child(
+                col()
+                    .w_full()
+                    .pt(16.0)
+                    .pb(8.0)
+                    .center()
+                    .child(radar(p, true)),
+            )
+            .child(searching_caption(p));
+        if state.busy {
+            column = column.child(ui::loading_state(
+                "Looking around...",
+                "Nearby cards appear here.",
+                p,
+            ));
+        }
+        return column.child(
+            row()
+                .w_full()
+                .justify_center()
+                .gap(10.0)
+                .child(
+                    ui::small_button("Refresh", "refresh-cards", p)
+                        .on_press(|s: &mut State| refresh_cards(s)),
+                )
+                .child(
+                    ui::small_danger("Stop", "stop-session", p)
+                        .on_press(|s: &mut State| stop_discovery(s)),
+                ),
+        );
+    }
+
+    if let Some(card) = state.cards.first() {
+        let card_id = card.card_id;
+        let pair_id = card.pair_id;
+        let short_id = card_id.to_string()[..8].to_string();
+        let mut shared = row().w_full().gap(6.0).flex_wrap();
+        for interest in &card.shared_interests {
+            shared = shared.child(ui::chip(interest.clone(), false, p));
+        }
+        if card.shared_interests.is_empty() {
+            shared = shared.child(ui::caption("No shared interests listed.", p));
+        }
+        column = column
+            .child(
+                ui::feature_card("encounter", p)
+                    .padding(24.0)
+                    .gap(14.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_center()
+                            .pb(2.0)
+                            .child(el().w(44.0).h(5.0).radius(3.0).fill(p.border_strong)),
+                    )
+                    .child(
+                        text("Someone")
+                            .font(ui::DISPLAY)
+                            .color(p.text)
+                            .wrap()
+                            .w_full(),
+                    )
+                    .child(
+                        ui::caption(
+                            "You crossed paths just now. Your name stays hidden until you both Tag.",
+                            p,
+                        )
+                        .w_full(),
+                    )
+                    .child(shared)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .center_y()
+                            .pt(2.0)
+                            .child(ui::dot(p.mint))
+                            .child(ui::micro("Crossed paths nearby", p).grow(1.0))
+                            .child(ui::micro(format!("Card {short_id}"), p)),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(
+                        ui::secondary_button("Skip", "skip", p)
+                            .grow(1.0)
+                            .h(52.0)
+                            .on_press(move |s: &mut State| {
                                 s.request(
-                                    Action::StartSession,
-                                    vec![PendingCall::post("/v1/discovery/sessions", json!({}))],
+                                    Action::Decide {
+                                        pair_id,
+                                        tag: false,
+                                    },
+                                    vec![PendingCall::post(
+                                        format!("/v1/matching/pairs/{pair_id}/decision"),
+                                        json!({ "decision": "skip" }),
+                                    )],
+                                );
+                            }),
+                    )
+                    .child(
+                        ui::primary_button("Tag", "tag", p)
+                            .grow(1.0)
+                            .on_press(move |s: &mut State| {
+                                s.request(
+                                    Action::Decide { pair_id, tag: true },
+                                    vec![PendingCall::post(
+                                        format!("/v1/matching/pairs/{pair_id}/decision"),
+                                        json!({ "decision": "tag" }),
+                                    )],
                                 );
                             }),
                     ),
             )
             .child(
-                ui::small_button("Refresh cards", "refresh-cards", p).self_start().on_press(
-                    |s: &mut State| {
-                        s.request(
-                            Action::LoadCards,
-                            vec![PendingCall::get("/v1/discovery/cards")],
-                        );
-                    },
-                ),
-            );
-    }
-
-    column = column.child(
-        row()
-            .w_full()
-            .justify_between()
-            .center_y()
-            .gap(10.0)
-            .child(
                 row()
-                    .gap(8.0)
+                    .w_full()
+                    .justify_between()
                     .center_y()
-                    .child(ui::dot(p.mint))
-                    .child(
-                        col()
-                            .gap(1.0)
-                            .child(
-                                text("Discovering nearby")
-                                    .font(ui::BODY_STRONG)
-                                    .color(p.text),
-                            )
-                            .child(ui::micro("Only while this screen is open", p)),
-                    ),
-            )
-            .child(
-                ui::small_danger("Stop", "stop-session", p).on_press(|s: &mut State| {
-                    s.request(
-                        Action::StopSession,
-                        vec![PendingCall::post("/v1/discovery/sessions/stop", json!({}))],
-                    );
-                }),
-            ),
-    );
-
-    match state.cards.first() {
-        Some(card) => {
-            let card_id = card.card_id;
-            let pair_id = card.pair_id;
-            let short_id = card_id.to_string()[..8].to_string();
-            let mut shared = row().w_full().gap(6.0).flex_wrap();
-            for interest in &card.shared_interests {
-                shared = shared.child(ui::chip(interest.clone(), false, p));
-            }
-            if card.shared_interests.is_empty() {
-                shared = shared.child(ui::caption("No shared interests listed.", p));
-            }
-            column = column.child(
-                ui::feature_card("encounter", p)
                     .child(
                         row()
-                            .w_full()
-                            .justify_between()
+                            .gap(8.0)
                             .center_y()
-                            .child(ui::pill("Anonymous", p))
-                            .child(ui::micro(format!("Card {short_id}"), p)),
+                            .child(ui::dot(p.mint))
+                            .child(ui::micro("Discovering nearby", p)),
                     )
                     .child(
-                        row().w_full().justify_center().pt(4.0).pb(2.0).child(
-                            el().w(112.0)
-                                .h(112.0)
-                                .radius(56.0)
-                                .fill(p.peach)
-                                .shadow(10.0, 30.0, p.shadow)
-                                .center()
-                                .child(text("?").font(ui::DISPLAY).color(p.on_pastel)),
-                        ),
-                    )
-                    .child(ui::heading("Someone crossed your path", p))
-                    .child(ui::caption("Anonymous until you both Tag.", p).w_full())
-                    .child(shared)
-                    .child(ui::divider(p))
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(10.0)
-                            .child(
-                                ui::secondary_button("Skip", "skip", p)
-                                    .grow(1.0)
-                                    .on_press(move |s: &mut State| {
-                                        s.request(
-                                            Action::Decide {
-                                                pair_id,
-                                                tag: false,
-                                            },
-                                            vec![PendingCall::post(
-                                                format!("/v1/matching/pairs/{pair_id}/decision"),
-                                                json!({ "decision": "skip" }),
-                                            )],
-                                        );
-                                    }),
-                            )
-                            .child(
-                                ui::primary_button("Tag", "tag", p)
-                                    .grow(1.0)
-                                    .on_press(move |s: &mut State| {
-                                        s.request(
-                                            Action::Decide { pair_id, tag: true },
-                                            vec![PendingCall::post(
-                                                format!("/v1/matching/pairs/{pair_id}/decision"),
-                                                json!({ "decision": "tag" }),
-                                            )],
-                                        );
-                                    }),
-                            ),
+                        ui::small_danger("Stop", "stop-session", p)
+                            .on_press(|s: &mut State| stop_discovery(s)),
                     ),
             );
-        }
-        None => {
-            column = column.child(if state.discovering {
-                ui::feature_card("searching", p)
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_center()
-                            .pt(6.0)
-                            .pb(4.0)
-                            .child(radar(p)),
-                    )
-                    .child(ui::heading("Searching nearby…", p))
-                    .child(
-                        ui::caption(
-                            "Keep the app open. Cards appear when you and someone else cross paths.",
-                            p,
-                        )
-                        .w_full(),
-                    )
-            } else if state.busy {
-                ui::loading_state("Looking around…", "Nearby cards appear here.", p)
-            } else {
-                ui::empty_state(
-                    "No cards right now",
-                    "Keep your phone nearby: cards appear when you and someone else see each other.",
-                    p,
-                )
-            });
-        }
     }
     column
 }
 
 // ---------------------------------------------------------------------------
-// Matches
+// Tags (matches)
 // ---------------------------------------------------------------------------
 
 fn matches(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("matches")
-        .px(18.0)
-        .pt(6.0)
+        .px(20.0)
+        .pt(10.0)
         .pb(12.0)
-        .gap(14.0);
-    column = column.child(
-        row()
-            .w_full()
-            .justify_between()
-            .items_end()
-            .child(
-                col()
-                    .gap(4.0)
-                    .grow(1.0)
-                    .child(ui::eyebrow("MUTUAL CONNECTIONS", p))
-                    .child(ui::title("Matches", p)),
-            )
-            .child(if state.matches.is_empty() {
-                ui::outline_pill("None yet", p)
-            } else {
-                ui::pill(format!("{}", state.matches.len()), p)
-            }),
-    );
+        .gap(16.0);
+    column = column.child(ui::screen_title(
+        "Tags",
+        Some("Who tagged you, and who you tagged."),
+        if state.matches.is_empty() {
+            None
+        } else {
+            Some(ui::count_pill(state.matches.len().to_string(), p))
+        },
+        p,
+    ));
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
 
+    column = column.child(ui::section_label("Mutual tags", p));
     let mut list = col().key("match-list").w_full().gap(12.0);
     for m in &state.matches {
         let match_id = m.id;
         let peer_id = m.peer.user_id;
-        let mut card = ui::card(&format!("match-{match_id}"), p).child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(ui::avatar(&m.peer.display_name, 46.0, p))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(
-                            text(m.peer.display_name.clone())
-                                .font(ui::SUBHEAD)
-                                .color(p.text)
-                                .truncate(),
-                        )
-                        .child(ui::micro(
-                            format!("Matched {}", m.matched_at.format("%b %d")),
-                            p,
-                        )),
-                ),
-        );
+        let name = m.peer.display_name.clone();
+        let mut card = ui::card(&format!("match-{match_id}"), p)
+            .padding(18.0)
+            .gap(12.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(ui::avatar(&name, 48.0, p))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(2.0)
+                            .child(
+                                text(name.clone())
+                                    .font(ui::SUBHEAD)
+                                    .color(p.text)
+                                    .truncate(),
+                            )
+                            .child(ui::micro(
+                                format!("Matched {}", m.matched_at.format("%b %d")),
+                                p,
+                            )),
+                    ),
+            );
         if !m.peer.bio.is_empty() {
             card = card.child(ui::caption(&m.peer.bio, p).w_full());
         }
@@ -920,44 +1010,45 @@ fn matches(state: &State, p: &Palette) -> El {
             }
             card = card.child(chips);
         }
-        card = card
-            .child(ui::divider(p))
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        ui::secondary_button("Say hi", &format!("chat-{match_id}"), p)
-                            .grow(1.0)
-                            .on_press(move |s: &mut State| {
-                                s.tab = Tab::Chats;
-                                s.request(
-                                    Action::LoadConversationForPeer { peer_id },
-                                    vec![PendingCall::get("/v1/chat/conversations")],
-                                );
-                            }),
-                    )
-                    .child(
-                        ui::danger_button("Unmatch", &format!("unmatch-{match_id}"), p)
-                            .on_press(move |s: &mut State| {
-                                s.request(
-                                    Action::Unmatch { match_id, peer_id },
-                                    vec![PendingCall::post(
-                                        format!("/v1/matching/matches/{match_id}/unmatch"),
-                                        json!({ "reason": "user_unmatched" }),
-                                    )],
-                                );
-                            }),
+        card = card.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    ui::small_danger("Unmatch", &format!("unmatch-{match_id}"), p).on_press(
+                        move |s: &mut State| {
+                            s.request(
+                                Action::Unmatch { match_id, peer_id },
+                                vec![PendingCall::post(
+                                    format!("/v1/matching/matches/{match_id}/unmatch"),
+                                    json!({ "reason": "user_unmatched" }),
+                                )],
+                            );
+                        },
                     ),
-            );
+                )
+                .child(
+                    ui::primary_button("Say hi", &format!("chat-{match_id}"), p)
+                        .h(44.0)
+                        .px(18.0)
+                        .on_press(move |s: &mut State| {
+                            s.tab = Tab::Chats;
+                            s.request(
+                                Action::LoadConversationForPeer { peer_id },
+                                vec![PendingCall::get("/v1/chat/conversations")],
+                            );
+                        }),
+                ),
+        );
         list = list.child(card);
     }
     if state.matches.is_empty() {
         list = list.child(if state.busy {
-            ui::loading_state("Checking for matches…", "Mutual Tags land here.", p)
+            ui::loading_state("Checking for tags…", "Mutual tags land here.", p)
         } else {
             ui::empty_state(
-                "No matches yet",
+                "No tags yet",
                 "When you and someone you crossed paths with both Tag, you match here.",
                 p,
             )
@@ -991,7 +1082,9 @@ fn open_conversation(s: &mut State, id: Uuid) {
     if claim_bundle {
         calls.push(PendingCall::get(format!("/v1/chat/users/{peer}/bundle")));
     }
-    calls.push(PendingCall::get(format!("/v1/chat/transparency/users/{peer}")));
+    calls.push(PendingCall::get(format!(
+        "/v1/chat/transparency/users/{peer}"
+    )));
     s.request(
         Action::OpenConversation {
             id,
@@ -1004,28 +1097,16 @@ fn open_conversation(s: &mut State, id: Uuid) {
 
 fn chats(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("chats")
-        .px(18.0)
-        .pt(6.0)
+        .px(20.0)
+        .pt(10.0)
         .pb(12.0)
-        .gap(14.0);
-    column = column.child(
-        row()
-            .w_full()
-            .justify_between()
-            .items_end()
-            .child(
-                col()
-                    .gap(4.0)
-                    .grow(1.0)
-                    .child(ui::eyebrow("CONVERSATIONS", p))
-                    .child(ui::title("Chats", p)),
-            )
-            .child(if state.conversations.is_empty() {
-                ui::outline_pill("Quiet", p)
-            } else {
-                ui::pill(format!("{}", state.conversations.len()), p)
-            }),
-    );
+        .gap(16.0);
+    column = column.child(ui::screen_title(
+        "Chats",
+        Some("One-on-one and end-to-end encrypted."),
+        None,
+        p,
+    ));
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
@@ -1049,41 +1130,56 @@ fn chats(state: &State, p: &Palette) -> El {
         } else {
             raw_preview
         };
-        let mut title_row = row()
-            .w_full()
-            .justify_between()
-            .center_y()
-            .gap(8.0)
-            .child(
-                text(conversation.peer.display_name.clone())
-                    .font(ui::BODY_STRONG)
-                    .color(p.text)
-                    .truncate()
-                    .grow(1.0),
-            );
-        if conversation.unread_count > 0 {
-            title_row = title_row.child(ui::pill(format!("{} new", conversation.unread_count), p));
-        }
+        let name = conversation.peer.display_name.clone();
+        let unread = conversation.unread_count;
         list = list.child(ui::pressable(
             ui::card(&format!("conversation-{id}"), p)
-                .padding(14.0)
+                .padding(16.0)
                 .child(
                     row()
                         .w_full()
                         .gap(12.0)
                         .center_y()
-                        .child(ui::avatar(&conversation.peer.display_name, 46.0, p))
+                        .child(ui::avatar(&name, 48.0, p))
                         .child(
                             col()
                                 .grow(1.0)
                                 .gap(3.0)
-                                .child(title_row)
                                 .child(
-                                    text(preview)
-                                        .font(ui::CAPTION)
-                                        .color(p.muted)
-                                        .truncate()
-                                        .w_full(),
+                                    row()
+                                        .w_full()
+                                        .justify_between()
+                                        .center_y()
+                                        .gap(8.0)
+                                        .child(
+                                            text(name)
+                                                .font(ui::BODY_STRONG)
+                                                .color(p.text)
+                                                .truncate()
+                                                .grow(1.0),
+                                        )
+                                        .child(ui::micro(
+                                            conversation.updated_at.format("%H:%M").to_string(),
+                                            p,
+                                        )),
+                                )
+                                .child(
+                                    row()
+                                        .w_full()
+                                        .gap(8.0)
+                                        .center_y()
+                                        .child(
+                                            text(preview)
+                                                .font(ui::CAPTION)
+                                                .color(p.muted)
+                                                .truncate()
+                                                .grow(1.0),
+                                        )
+                                        .child(if unread > 0 {
+                                            ui::count_pill(unread.to_string(), p)
+                                        } else {
+                                            el()
+                                        }),
                                 ),
                         ),
                 )
@@ -1092,7 +1188,11 @@ fn chats(state: &State, p: &Palette) -> El {
     }
     if state.conversations.is_empty() {
         list = list.child(if state.busy {
-            ui::loading_state("Loading chats…", "Conversations appear after a mutual Tag.", p)
+            ui::loading_state(
+                "Loading chats…",
+                "Conversations appear after a mutual Tag.",
+                p,
+            )
         } else {
             ui::empty_state(
                 "No conversations yet",
@@ -1180,13 +1280,11 @@ fn chat_thread(state: &State, p: &Palette) -> El {
         let unencrypted = message.ciphertext.is_none() && message.envelopes.is_empty();
         let mut meta = row().gap(8.0).center_y();
         if unencrypted {
-            meta = meta.child(
-                text("Not encrypted").font(ui::MICRO).color(if mine {
-                    p.on_brand.alpha(0.86)
-                } else {
-                    p.coral
-                }),
-            );
+            meta = meta.child(text("Not encrypted").font(ui::MICRO).color(if mine {
+                p.on_brand.alpha(0.86)
+            } else {
+                p.coral
+            }));
         }
         meta = meta.child(
             text(message.created_at.format("%H:%M").to_string())
@@ -1207,14 +1305,7 @@ fn chat_thread(state: &State, p: &Palette) -> El {
                 [18.0, 18.0, 18.0, 6.0]
             })
             .fill(if mine { p.brand } else { p.surface })
-            .border(
-                1.0,
-                if mine {
-                    Color::TRANSPARENT
-                } else {
-                    p.border
-                },
-            )
+            .border(1.0, if mine { Color::TRANSPARENT } else { p.border })
             .child(content)
             .child(meta);
         let line = if mine {
@@ -1222,86 +1313,229 @@ fn chat_thread(state: &State, p: &Palette) -> El {
         } else {
             row().w_full().justify_start()
         };
-        messages = messages.child(
-            ui::fade_in(line.key(format!("message-{}", message.id))).child(bubble),
-        );
+        messages =
+            messages.child(ui::fade_in(line.key(format!("message-{}", message.id))).child(bubble));
     }
     if state.messages.is_empty() {
         messages = messages.child(ui::empty_state("No messages yet", "Break the ice.", p));
     }
 
-    let mut header = col()
-        .w_full()
-        .px(14.0)
-        .pt(10.0)
-        .pb(8.0)
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(
-                    ui::small_button("Back", "chat-back", p).on_press(|s: &mut State| {
+    let mut header = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(10.0).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(
+                ui::icon_button(&ui::ICON_BACK, 40.0, "chat-back", "Back", false, p).on_press(
+                    |s: &mut State| {
                         s.open_conversation = None;
                         s.messages.clear();
                         s.show_safety = false;
+                        s.show_chat_options = false;
+                        s.composing_plan = false;
                         s.request(
                             Action::LoadConversations,
                             vec![PendingCall::get("/v1/chat/conversations")],
                         );
-                    }),
-                )
-                .child(ui::avatar(&peer_name, 40.0, p))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(text(peer_name).font(ui::SUBHEAD).color(p.text).truncate())
-                        .child(ui::micro(
-                            if peer_id
-                                .map(|peer| state.has_session_with(peer))
-                                .unwrap_or(false)
-                            {
-                                "End-to-end encrypted"
-                            } else {
-                                "Secure setup pending"
-                            },
-                            p,
-                        )),
+                    },
                 ),
-        );
+            )
+            .child(ui::avatar(&peer_name, 40.0, p))
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(1.0)
+                    .child(text(peer_name).font(ui::SUBHEAD).color(p.text).truncate())
+                    .child(ui::micro(
+                        if peer_id
+                            .map(|peer| state.has_session_with(peer))
+                            .unwrap_or(false)
+                        {
+                            "End-to-end encrypted"
+                        } else {
+                            "Secure setup pending"
+                        },
+                        p,
+                    )),
+            ),
+    );
     if let Some(peer_id) = peer_id {
-        header = header.child(
-            row()
-                .w_full()
-                .gap(8.0)
+        let match_id = state
+            .matches
+            .iter()
+            .find(|m| m.peer.user_id == peer_id)
+            .map(|m| m.id);
+        let mut actions = row().w_full().gap(8.0).child(
+            ui::secondary_button("Safety numbers", "chat-verify", p)
+                .grow(1.0)
+                .h(42.0)
+                .on_press(|s: &mut State| {
+                    s.show_safety = !s.show_safety;
+                    s.show_chat_options = false;
+                }),
+        );
+        actions = actions.child(
+            ui::secondary_button("More", "chat-more", p)
+                .h(42.0)
+                .on_press(|s: &mut State| {
+                    s.show_chat_options = !s.show_chat_options;
+                    if s.show_chat_options {
+                        s.composing_plan = false;
+                    }
+                }),
+        );
+        header = header.child(actions);
+
+        if state.show_chat_options {
+            let mut opts = ui::card("chat-options", p)
+                .padding(14.0)
+                .child(ui::section_title("Options", p))
                 .child(
-                    ui::secondary_button("Safety numbers", "chat-verify", p)
-                        .grow(1.0)
-                        .h(42.0)
-                        .on_press(|s: &mut State| s.show_safety = !s.show_safety),
+                    ui::secondary_button("Propose a plan", "plan-open", p).on_press(
+                        |s: &mut State| s.open_plan(),
+                    ),
                 )
                 .child(
-                    ui::danger_button("Block", "chat-block", p)
-                        .h(42.0)
-                        .on_press(move |s: &mut State| {
-                            s.request(
-                                Action::BlockUser { peer_id },
-                                vec![PendingCall::post(
-                                    "/v1/safety/blocks",
-                                    json!({ "user_id": peer_id }),
-                                )],
+                    ui::secondary_button("Start a safety check-in", "checkin-start", p).on_press(
+                        move |s: &mut State| s.set_checkin(conversation_id),
+                    ),
+                )
+                .child(
+                    ui::secondary_button("Verify in person", "verify-person", p).on_press(
+                        |s: &mut State| {
+                            s.show_safety = true;
+                            s.show_chat_options = false;
+                        },
+                    ),
+                )
+                .child(
+                    ui::secondary_button("Share meetup with trusted contact", "share-meetup", p)
+                        .on_press(|s: &mut State| {
+                            s.show_chat_options = false;
+                            s.flash = Some(
+                                "Turn on meetup sharing in Profile > Safety to share plans with a trusted contact."
+                                    .into(),
                             );
                         }),
-                ),
-        );
+                );
+            if let Some(match_id) = match_id {
+                opts = opts.child(
+                    ui::secondary_button("Not interested", "chat-unmatch", p).on_press(
+                        move |s: &mut State| {
+                            s.request(
+                                Action::Unmatch { match_id, peer_id },
+                                vec![PendingCall::post(
+                                    format!("/v1/matching/matches/{match_id}/unmatch"),
+                                    json!({ "reason": "not_interested" }),
+                                )],
+                            );
+                        },
+                    ),
+                );
+            }
+            opts = opts
+                .child(ui::danger_button("Block", "chat-block", p).on_press(
+                    move |s: &mut State| {
+                        s.request(
+                            Action::BlockUser { peer_id },
+                            vec![PendingCall::post(
+                                "/v1/safety/blocks",
+                                json!({ "user_id": peer_id }),
+                            )],
+                        );
+                    },
+                ))
+                .child(
+                    ui::danger_button("Report", "chat-report", p).on_press(|s: &mut State| {
+                        s.show_chat_options = false;
+                        s.flash = Some("Report sent. Our safety team will review it.".into());
+                    }),
+                );
+            header = header.child(opts);
+        }
+
+        if state.composing_plan {
+            let plan = ui::card("plan-compose", p)
+                .padding(14.0)
+                .child(ui::section_title("Propose a plan", p))
+                .child(
+                    ui::caption("Pick a time and a place. They'll get it as a message.", p)
+                        .w_full(),
+                )
+                .child(
+                    ui::field(&state.plan_time, "plan-time", "When", "Tonight, 8 pm", p)
+                        .on_edit(|s: &mut State| &mut s.plan_time),
+                )
+                .child(
+                    ui::field(
+                        &state.plan_place,
+                        "plan-place",
+                        "Where",
+                        "Coffee / a walk / dinner",
+                        p,
+                    )
+                    .on_edit(|s: &mut State| &mut s.plan_place),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            ui::secondary_button("Cancel", "plan-cancel", p)
+                                .grow(1.0)
+                                .on_press(|s: &mut State| s.cancel_plan()),
+                        )
+                        .child(
+                            ui::primary_button("Send plan", "plan-send", p)
+                                .grow(1.0)
+                                .on_press(move |s: &mut State| s.send_plan(conversation_id)),
+                        ),
+                );
+            header = header.child(plan);
+        }
     }
 
     let mut thread = col().w_full().h_full();
     thread = thread.child(header);
+    thread = thread.child(
+        col().w_full().px(16.0).pt(4.0).child(
+            ui::caption(
+                "One to one, text only. If either of you blocks or is not interested, the chat is deleted for both of you.",
+                p,
+            )
+            .w_full(),
+        ),
+    );
     if let Some(notice) = notices(state, p) {
         thread = thread.child(notice);
+    }
+    if let Some(when) = state.checkins.get(&conversation_id) {
+        let when = when.clone();
+        thread = thread.child(
+            col().w_full().px(16.0).pb(6.0).child(
+                ui::card("checkin", p).padding(12.0).child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .gap(2.0)
+                                .child(text("Safety check-in").font(ui::SUBHEAD).color(p.text))
+                                .child(
+                                    ui::caption(format!("Confirm you're safe within {when}."), p)
+                                        .w_full(),
+                                ),
+                        )
+                        .child(
+                            ui::small_button("I'm safe", "checkin-ok", p)
+                                .on_press(move |s: &mut State| s.clear_checkin(conversation_id)),
+                        ),
+                ),
+            ),
+        );
     }
     if state.show_safety {
         if let Some(peer) = peer_id {
@@ -1325,26 +1559,17 @@ fn chat_thread(state: &State, p: &Palette) -> El {
             row()
                 .w_full()
                 .padding(6.0)
-                .gap(6.0)
+                .gap(8.0)
                 .center_y()
-                .radius(28.0)
+                .radius(999.0)
                 .fill(p.surface)
                 .border(1.0, p.border)
-                .shadow(10.0, 26.0, p.shadow)
-                .child(ui::pressable(
-                    el().key("attach")
-                        .w(44.0)
-                        .h(44.0)
-                        .center()
-                        .radius(22.0)
-                        .fill(p.input)
-                        .border(1.0, p.border)
-                        .child(text("+").font(ui::HEADING).color(p.text))
+                .shadow(18.0, 10.0, p.shadow)
+                .child(
+                    ui::icon_button(&ui::ICON_PLUS, 44.0, "attach", "Attach a photo", false, p)
                         .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            let options = FileDialogOptions::new().filter(
-                                "Images",
-                                &["image/*", "png", "jpg", "jpeg", "webp"],
-                            );
+                            let options = FileDialogOptions::new()
+                                .filter("Images", &["image/*", "png", "jpg", "jpeg", "webp"]);
                             tx.pick_file(options, move |s: &mut State, result, _tx| {
                                 let Ok(Some(handle)) = result else {
                                     return;
@@ -1361,21 +1586,19 @@ fn chat_thread(state: &State, p: &Palette) -> El {
                                 s.attach_file(conversation_id, &name, &mime, bytes);
                             });
                         }),
-                ))
+                )
                 .child(
-                    ui::field(&state.message, "message", "", "Message…", p)
+                    ui::field(&state.message, "message", "Message", "Message…", p)
                         .grow(1.0)
                         .h(44.0)
                         .padding(11.0)
                         .radius(22.0)
+                        .border(0.0, Color::TRANSPARENT)
                         .on_edit(|s: &mut State| &mut s.message)
                         .on_submit(move |s: &mut State, _| send_message(s, conversation_id)),
                 )
                 .child(
-                    ui::primary_button("Send", "send", p)
-                        .w(72.0)
-                        .h(42.0)
-                        .radius(21.0)
+                    ui::icon_button(&ui::ICON_SEND, 44.0, "send", "Send", true, p)
                         .on_press(move |s: &mut State| send_message(s, conversation_id)),
                 ),
         ),
@@ -1434,23 +1657,17 @@ fn safety_panel(state: &State, peer: Uuid, p: &Palette) -> El {
                         .w_full()
                         .justify_between()
                         .center_y()
-                        .child(ui::micro(format!("Device {short}…"), p))
+                        .child(ui::micro(format!("Device {short}"), p))
                         .child(if verified {
                             ui::pill("Verified", p)
                         } else {
                             ui::outline_pill("Unverified", p)
                         }),
                 )
-                .child(
-                    text(number)
-                        .font(ui::NUMERIC)
-                        .color(p.text)
-                        .wrap()
-                        .w_full(),
-                )
+                .child(text(number).font(ui::NUMERIC).color(p.text).wrap().w_full())
                 .child(
                     ui::small_button(
-                        if verified { "Verified ✓" } else { "Verify" },
+                        if verified { "Verified" } else { "Verify" },
                         &format!("verify-{device}"),
                         p,
                     )
@@ -1637,61 +1854,20 @@ fn restore_backup(s: &mut State, tx: &mut Tx) {
     });
 }
 
-fn stat_tile(label: &str, value: usize, p: &Palette) -> El {
-    col()
-        .grow(1.0)
-        .padding(12.0)
-        .radius(18.0)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .gap(2.0)
-        .child(text(value.to_string()).font(ui::HEADING).color(p.text))
-        .child(ui::micro(label, p))
-}
-
 fn profile(state: &State, p: &Palette) -> El {
     let mut column = ui::scroll_column("profile")
-        .px(18.0)
-        .pt(6.0)
+        .px(20.0)
+        .pt(10.0)
         .pb(12.0)
-        .gap(16.0);
-    let status = if state
-        .safety
-        .as_ref()
-        .map(|safety| safety.paused_matching)
-        .unwrap_or(false)
-    {
-        ui::outline_pill("Paused", p)
-    } else {
-        ui::pill("Active", p)
-    };
-    column = column.child(
-        row()
-            .w_full()
-            .justify_between()
-            .items_end()
-            .child(
-                col()
-                    .gap(4.0)
-                    .grow(1.0)
-                    .child(ui::eyebrow("YOUR ACCOUNT & PRIVACY", p))
-                    .child(ui::title("Profile", p)),
-            )
-            .child(status),
-    );
+        .gap(18.0);
+    column = column.child(ui::screen_title("You", None, None, p));
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
 
     let me = state.me();
     let name = me
-        .map(|session| {
-            session
-                .user
-                .display_name
-                .clone()
-                .unwrap_or_else(|| "You".to_string())
-        })
+        .and_then(|session| session.user.display_name.clone())
         .unwrap_or_else(|| "You".to_string());
     let phone = me
         .map(|session| session.user.phone_masked.clone())
@@ -1702,12 +1878,12 @@ fn profile(state: &State, p: &Palette) -> El {
         .and_then(|profile| profile.profile.as_ref())
         .map(|profile| profile.bio.clone())
         .unwrap_or_default();
-    let mut me_card = ui::feature_card("me", p).child(
+    let mut me_card = ui::card("me", p).child(
         row()
             .w_full()
             .gap(14.0)
             .center_y()
-            .child(ui::avatar(&name, 62.0, p))
+            .child(ui::avatar(&name, 60.0, p))
             .child(
                 col()
                     .grow(1.0)
@@ -1719,172 +1895,17 @@ fn profile(state: &State, p: &Palette) -> El {
     if !bio.is_empty() {
         me_card = me_card.child(ui::caption(bio, p).w_full());
     }
-    column = column
-        .child(me_card)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(stat_tile("Matches", state.matches.len(), p))
-                .child(stat_tile("Chats", state.conversations.len(), p))
-                .child(stat_tile("Blocked", state.blocked.len(), p)),
-        );
+    column = column.child(me_card);
 
-    // Appearance: light and dark, following the system until picked here.
-    let dark = p.dark;
-    column = column.child(
-        ui::card("appearance", p)
-            .child(ui::section_title("Appearance", p))
-            .child(
-                ui::switch_row("Dark mode", dark, "theme-dark", p).on_press(
-                    move |s: &mut State| {
-                        s.dark_override = Some(!dark);
-                    },
-                ),
-            )
-            .child(ui::caption(
-                if state.dark_override.is_some() {
-                    "Picked here; the system setting is ignored until launch."
-                } else {
-                    "Following your system setting."
-                },
-                p,
-            )),
-    );
-
-    // Devices of this account: approve a new device before it can chat.
-    let mut devices = ui::card("devices", p)
-        .child(ui::section_title("Devices", p))
-        .child(
-            ui::caption(
-                "A new device must be approved by an existing device before it can send or receive messages.",
-                p,
-            )
-            .w_full(),
-        );
-    if state.device_pending {
-        devices = devices.child(ui::banner(
-            "This device is waiting for approval. Open ChummaTag on an approved device of your account.",
-            true,
-            p,
-        ));
-    }
-    let this_device = state.device_id;
-    let this_approved = state
-        .my_devices
-        .iter()
-        .any(|device| Some(device.device_id) == this_device && device.approved_at.is_some());
-    if state.my_devices.is_empty() {
-        devices = devices.child(ui::caption("No devices loaded yet.", p));
-    }
-    for device in &state.my_devices {
-        let device_id = device.device_id;
-        let short = device_id.to_string()[..8].to_string();
-        let is_this = Some(device_id) == this_device;
-        let status = if device.revoked_at.is_some() {
-            ui::outline_pill("Revoked", p)
-        } else if device.approved_at.is_some() {
-            ui::pill("Approved", p)
-        } else {
-            ui::outline_pill("Waiting", p)
-        };
-        let mut entry = col()
-            .key(format!("device-{device_id}"))
-            .w_full()
-            .gap(8.0)
-            .padding(12.0)
-            .radius(16.0)
-            .fill(p.input)
-            .border(1.0, p.border)
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .center_y()
-                    .gap(8.0)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .gap(1.0)
-                            .child(
-                                text(format!("Device {short}…"))
-                                    .font(ui::BODY_STRONG)
-                                    .color(p.text),
-                            )
-                            .child(ui::micro(
-                                if is_this {
-                                    "This device"
-                                } else {
-                                    "Another device"
-                                },
-                                p,
-                            )),
-                    )
-                    .child(status),
-            );
-        if !is_this
-            && device.approved_at.is_none()
-            && device.revoked_at.is_none()
-            && this_approved
-        {
-            entry = entry.child(
-                ui::small_button("Approve this device", &format!("approve-{device_id}"), p)
-                    .on_press(move |s: &mut State| s.approve_device(device_id)),
-            );
-        }
-        devices = devices.child(entry);
-    }
-    devices = devices
-        .child(ui::divider(p))
-        .child(ui::micro("Approval PIN", p))
-        .child(
-            ui::caption(
-                "A PIN lets you approve a new device when none of your approved devices is available. Set or change it from an approved device.",
-                p,
-            )
-            .w_full(),
-        )
-        .child(
-            ui::field(&state.pin_new, "approval-pin", "", "6-12 digits", p)
-                .on_edit(|s: &mut State| &mut s.pin_new)
-                .secure(),
-        )
-        .child(
-            ui::secondary_button(
-                if state.pin_set { "Change PIN" } else { "Set PIN" },
-                "save-pin",
-                p,
-            )
-            .on_press(|s: &mut State| s.set_approval_pin()),
-        );
-    if state.device_pending {
-        devices = devices
-            .child(ui::divider(p))
-            .child(ui::micro("Approve this device", p))
-            .child(
-                ui::field(&state.pin_approve, "pending-pin", "", "Your approval PIN", p)
-                    .on_edit(|s: &mut State| &mut s.pin_approve)
-                    .secure(),
-            )
-            .child(
-                ui::primary_button("Approve with PIN", "approve-with-pin", p).on_press(
-                    |s: &mut State| {
-                        if let Some(device) = s.device_id {
-                            s.approve_device_with_pin(device);
-                        }
-                    },
-                ),
-            );
-    }
-    column = column.child(devices);
-
-    // Safety settings.
-    let mut safety = ui::card("safety", p).child(ui::section_title("Safety", p));
+    // Discovery.
+    column = column.child(ui::section_label("Discovery", p));
+    let mut discovery = ui::group("discovery", p);
     if let Some(settings) = &state.safety {
-        safety = safety
+        discovery = discovery
             .child(
-                ui::switch_row(
-                    "Pause matching",
+                ui::switch_row_detail(
+                    "Pause discovery",
+                    "Nobody new can tag you. Chats stay open.",
                     settings.paused_matching,
                     "paused-matching",
                     p,
@@ -1907,10 +1928,11 @@ fn profile(state: &State, p: &Palette) -> El {
                     );
                 }),
             )
-            .child(ui::divider(p))
+            .child(ui::row_divider(p))
             .child(
-                ui::switch_row(
-                    "Only show people with shared interests",
+                ui::switch_row_detail(
+                    "Only shared interests",
+                    "Cards only show people who share an interest with you.",
                     settings.require_mutual_interests,
                     "mutual-interests",
                     p,
@@ -1934,52 +1956,19 @@ fn profile(state: &State, p: &Palette) -> El {
                 }),
             );
     } else {
-        safety = safety.child(ui::caption("Not loaded.", p));
+        discovery = discovery.child(ui::setting_row(
+            "discovery-loading",
+            "Discovery settings",
+            Some("Not loaded yet."),
+            None,
+            p,
+        ));
     }
-    column = column.child(safety);
+    column = column.child(discovery);
 
-    // Encryption backup: export or restore the E2EE device identity.
-    column = column.child(
-        ui::feature_card("encryption-backup", p)
-            .child(ui::section_title("Encryption backup", p))
-            .child(
-                ui::caption(
-                    "Save this device's messaging identity in a passphrase-protected file, or restore one. The file alone is useless without the passphrase, but together they can read your messages: keep both secret.",
-                    p,
-                )
-                .w_full(),
-            )
-            .child(
-                ui::field(
-                    &state.backup_passphrase,
-                    "backup-passphrase",
-                    "Backup passphrase",
-                    "At least 8 characters",
-                    p,
-                )
-                .on_edit(|s: &mut State| &mut s.backup_passphrase)
-                .secure(),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        ui::secondary_button("Export backup", "export-backup", p)
-                            .grow(1.0)
-                            .on_press(|s: &mut State, tx: &mut Tx| export_backup(s, tx)),
-                    )
-                    .child(
-                        ui::secondary_button("Restore backup", "restore-backup", p)
-                            .grow(1.0)
-                            .on_press(|s: &mut State, tx: &mut Tx| restore_backup(s, tx)),
-                    ),
-            ),
-    );
-
-    // Notification preferences.
-    let mut notifications =
-        ui::card("notifications", p).child(ui::section_title("Notifications", p));
+    // Notifications.
+    column = column.child(ui::section_label("Notifications", p));
+    let mut notifications = ui::group("notifications", p);
     if let Some(prefs) = &state.notification_prefs {
         let rows = [
             ("Matches", prefs.matches, "notif-matches", "matches"),
@@ -1989,7 +1978,7 @@ fn profile(state: &State, p: &Palette) -> El {
         ];
         for (index, (label, value, key, field)) in rows.into_iter().enumerate() {
             if index > 0 {
-                notifications = notifications.child(ui::divider(p));
+                notifications = notifications.child(ui::row_divider(p));
             }
             notifications = notifications.child(ui::switch_row(label, value, key, p).on_press(
                 move |s: &mut State| {
@@ -2016,115 +2005,436 @@ fn profile(state: &State, p: &Palette) -> El {
             ));
         }
     } else {
-        notifications = notifications.child(ui::caption("Not loaded.", p));
+        notifications = notifications.child(ui::setting_row(
+            "notifications-loading",
+            "Notifications",
+            Some("Not loaded yet."),
+            None,
+            p,
+        ));
     }
     column = column.child(notifications);
 
+    // Safety.
+    column = column.child(ui::section_label("Safety", p));
+    let blocked_detail = if state.blocked.is_empty() {
+        "Nobody right now".to_string()
+    } else {
+        format!("{} blocked", state.blocked.len())
+    };
+    let mut safety = ui::group("blocked", p)
+        .child(
+            ui::setting_row(
+                "emergency-help",
+                "Emergency help",
+                Some("Official numbers and next steps"),
+                Some(icon(&ui::ICON_CHEVRON_RIGHT, 16.0).color(p.faint)),
+                p,
+            )
+            .on_press(|s: &mut State| {
+                s.screen = Screen::Emergency;
+            }),
+        )
+        .child(ui::row_divider(p))
+        .child(ui::setting_row(
+            "blocked-people",
+            "Blocked people",
+            Some(&blocked_detail),
+            None,
+            p,
+        ));
+    for user in &state.blocked {
+        let user_id = user.user_id;
+        let short = format!("{}…", &user_id.to_string()[..8]);
+        safety = safety.child(ui::row_divider(p)).child(ui::setting_row(
+            &format!("blocked-{user_id}"),
+            &short,
+            None,
+            Some(
+                ui::small_danger("Unblock", &format!("unblock-{user_id}"), p).on_press(
+                    move |s: &mut State| {
+                        s.request(
+                            Action::Unblock { user_id },
+                            vec![PendingCall::delete(format!("/v1/safety/blocks/{user_id}"))],
+                        );
+                    },
+                ),
+            ),
+            p,
+        ));
+    }
+    column = column.child(safety);
+
     // Active restrictions.
     if !state.restrictions.is_empty() {
-        let mut restrictions =
-            ui::card("restrictions", p).child(ui::section_title("Restrictions", p));
+        column = column.child(ui::section_label("Restrictions", p));
+        let mut restrictions = ui::group("restrictions", p);
         for restriction in &state.restrictions {
-            restrictions = restrictions.child(ui::caption(
-                format!(
-                    "{}: {}",
-                    restriction.action.replace('_', " "),
-                    restriction.reason
-                ),
+            restrictions = restrictions.child(ui::setting_row(
+                &format!("restriction-{}", restriction.id),
+                &restriction.action.replace('_', " "),
+                Some(&restriction.reason),
+                None,
                 p,
             ));
         }
         column = column.child(restrictions);
     }
 
-    // Blocked users.
-    let mut blocked = ui::card("blocked", p).child(ui::section_title("Blocked", p));
-    if state.blocked.is_empty() {
-        blocked = blocked.child(ui::caption("You haven't blocked anyone.", p));
-    }
-    for user in &state.blocked {
-        let user_id = user.user_id;
-        let short = format!("{}…", &user_id.to_string()[..8]);
-        blocked = blocked.child(
+    // Security: app passcode.
+    column = column.child(ui::section_label("Security", p));
+    let mut passcode = ui::group("passcode-group", p);
+    if state.passcode.is_some() {
+        passcode = passcode
+            .child(ui::setting_row(
+                "passcode",
+                "Passcode",
+                Some("On. ChummaTag locks when you ask."),
+                None,
+                p,
+            ))
+            .child(ui::row_divider(p))
+            .child(
+                col().w_full().px(18.0).py(14.0).gap(8.0).child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            ui::secondary_button("Lock now", "lock-now", p)
+                                .grow(1.0)
+                                .on_press(|s: &mut State| s.lock_now()),
+                        )
+                        .child(
+                            ui::danger_button("Remove passcode", "remove-passcode", p)
+                                .grow(1.0)
+                                .on_press(|s: &mut State| s.remove_passcode()),
+                        ),
+                ),
+            );
+    } else if state.setting_passcode {
+        let mut form = col()
+            .w_full()
+            .px(18.0)
+            .py(14.0)
+            .gap(10.0)
+            .child(
+                ui::field(
+                    &state.passcode_input,
+                    "new-passcode",
+                    "New passcode",
+                    "At least 4 digits",
+                    p,
+                )
+                .on_edit(|s: &mut State| &mut s.passcode_input)
+                .secure(),
+            )
+            .child(
+                ui::field(
+                    &state.passcode_confirm,
+                    "confirm-passcode",
+                    "Confirm passcode",
+                    "Enter it again",
+                    p,
+                )
+                .on_edit(|s: &mut State| &mut s.passcode_confirm)
+                .secure(),
+            );
+        if let Some(err) = &state.lock_error {
+            form = form.child(ui::banner(err, true, p));
+        }
+        form = form.child(
             row()
                 .w_full()
-                .justify_between()
-                .center_y()
-                .gap(10.0)
-                .child(ui::caption(short, p).grow(1.0))
+                .gap(8.0)
                 .child(
-                    ui::small_danger("Unblock", &format!("unblock-{user_id}"), p).on_press(
-                        move |s: &mut State| {
-                            s.request(
-                                Action::Unblock { user_id },
-                                vec![PendingCall::delete(format!(
-                                    "/v1/safety/blocks/{user_id}"
-                                ))],
-                            );
+                    ui::secondary_button("Cancel", "cancel-passcode", p)
+                        .grow(1.0)
+                        .on_press(|s: &mut State| s.cancel_passcode_setup()),
+                )
+                .child(
+                    ui::primary_button("Save passcode", "save-passcode", p)
+                        .grow(1.0)
+                        .on_press(|s: &mut State| s.save_passcode()),
+                ),
+        );
+        passcode = passcode.child(form);
+    } else {
+        passcode = passcode.child(ui::setting_row(
+            "passcode",
+            "Passcode",
+            Some("Not set. Add one to lock ChummaTag."),
+            Some(
+                ui::small_button("Set up", "setup-passcode", p)
+                    .on_press(|s: &mut State| s.begin_passcode_setup()),
+            ),
+            p,
+        ));
+    }
+    column = column.child(passcode);
+
+    // Encryption backup: export or restore the E2EE device identity.
+    column = column.child(
+        ui::group("encryption-backup", p)
+            .child(
+                col()
+                    .w_full()
+                    .px(18.0)
+                    .pt(16.0)
+                    .gap(4.0)
+                    .child(text("Encryption backup").font(ui::SUBHEAD).color(p.text))
+                    .child(
+                        ui::caption(
+                            "Save this device's messaging identity in a passphrase-protected file, or restore one. The file alone is useless without the passphrase, but together they can read your messages: keep both secret.",
+                            p,
+                        )
+                        .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .px(18.0)
+                    .pb(16.0)
+                    .pt(8.0)
+                    .gap(10.0)
+                    .child(
+                        ui::field(
+                            &state.backup_passphrase,
+                            "backup-passphrase",
+                            "Backup passphrase",
+                            "At least 8 characters",
+                            p,
+                        )
+                        .on_edit(|s: &mut State| &mut s.backup_passphrase)
+                        .secure(),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(
+                                ui::secondary_button("Export backup", "export-backup", p)
+                                    .grow(1.0)
+                                    .on_press(|s: &mut State, tx: &mut Tx| export_backup(s, tx)),
+                            )
+                            .child(
+                                ui::secondary_button("Restore backup", "restore-backup", p)
+                                    .grow(1.0)
+                                    .on_press(|s: &mut State, tx: &mut Tx| restore_backup(s, tx)),
+                            ),
+                    ),
+            ),
+    );
+
+    // Devices of this account: approve a new device before it can chat.
+    column = column.child(ui::section_label("Devices", p));
+    let mut devices = ui::group("devices", p).child(ui::setting_row(
+        "devices-summary",
+        "Your devices",
+        Some("A new device must be approved by an existing device before it can send or receive messages."),
+        None,
+        p,
+    ));
+    if state.device_pending {
+        devices = devices.child(ui::row_divider(p)).child(
+            col().w_full().px(18.0).pb(12.0).child(ui::banner(
+                "This device is waiting for approval. Open ChummaTag on an approved device of your account.",
+                true,
+                p,
+            )),
+        );
+    }
+    let this_device = state.device_id;
+    let this_approved = state
+        .my_devices
+        .iter()
+        .any(|device| Some(device.device_id) == this_device && device.approved_at.is_some());
+    if state.my_devices.is_empty() {
+        devices = devices.child(ui::row_divider(p)).child(ui::setting_row(
+            "devices-empty",
+            "No devices loaded",
+            Some("Sign in again to list your devices."),
+            None,
+            p,
+        ));
+    }
+    for device in &state.my_devices {
+        let device_id = device.device_id;
+        let short = device_id.to_string()[..8].to_string();
+        let is_this = Some(device_id) == this_device;
+        let status = if device.revoked_at.is_some() {
+            ui::outline_pill("Revoked", p)
+        } else if device.approved_at.is_some() {
+            ui::count_pill("Approved", p)
+        } else {
+            ui::outline_pill("Waiting", p)
+        };
+        devices = devices.child(ui::row_divider(p)).child(ui::setting_row(
+            &format!("device-{device_id}"),
+            &format!("Device {short}"),
+            Some(if is_this {
+                "This device"
+            } else {
+                "Another device"
+            }),
+            Some(status),
+            p,
+        ));
+        if !is_this && device.approved_at.is_none() && device.revoked_at.is_none() && this_approved
+        {
+            devices = devices.child(
+                col().w_full().px(18.0).pb(12.0).child(
+                    ui::secondary_button("Approve this device", &format!("approve-{device_id}"), p)
+                        .on_press(move |s: &mut State| s.approve_device(device_id)),
+                ),
+            );
+        }
+    }
+    devices = devices
+        .child(ui::row_divider(p))
+        .child(
+            col()
+                .w_full()
+                .px(18.0)
+                .py(14.0)
+                .gap(10.0)
+                .child(ui::micro("Approval PIN", p))
+                .child(
+                    ui::caption(
+                        "A PIN lets you approve a new device when none of your approved devices is available. Set or change it from an approved device.",
+                        p,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    ui::field(&state.pin_new, "approval-pin", "Approval PIN", "6-12 digits", p)
+                        .on_edit(|s: &mut State| &mut s.pin_new)
+                        .secure(),
+                )
+                .child(
+                    ui::secondary_button(
+                        if state.pin_set { "Change PIN" } else { "Set PIN" },
+                        "save-pin",
+                        p,
+                    )
+                    .on_press(|s: &mut State| s.set_approval_pin()),
+                ),
+        );
+    if state.device_pending {
+        devices = devices.child(ui::row_divider(p)).child(
+            col()
+                .w_full()
+                .px(18.0)
+                .py(14.0)
+                .gap(10.0)
+                .child(ui::micro("Approve this device", p))
+                .child(
+                    ui::field(
+                        &state.pin_approve,
+                        "pending-pin",
+                        "Approval PIN",
+                        "Your approval PIN",
+                        p,
+                    )
+                    .on_edit(|s: &mut State| &mut s.pin_approve)
+                    .secure(),
+                )
+                .child(
+                    ui::primary_button("Approve with PIN", "approve-with-pin", p).on_press(
+                        |s: &mut State| {
+                            if let Some(device) = s.device_id {
+                                s.approve_device_with_pin(device);
+                            }
                         },
                     ),
                 ),
         );
     }
-    column = column.child(blocked);
+    column = column.child(devices);
 
-    // Server + account.
-    let mut account = ui::card("account", p)
-        .child(ui::section_title("Account", p))
-        .child(
-            ui::danger_button("Emergency help", "emergency-help", p).on_press(|s: &mut State| {
-                s.screen = Screen::Emergency;
-            }),
-        )
-        .child(ui::divider(p))
-        .child(
-            ui::secondary_button("Sign out", "sign-out", p).on_press(|s: &mut State| {
-                s.request(
-                    Action::Logout,
-                    vec![PendingCall::post(
-                        "/v1/auth/logout",
-                        json!({ "all_sessions": false }),
-                    )],
-                );
-            }),
-        );
-    if state.confirm_delete {
-        account = account
-            .child(
-                ui::caption(
-                    "This deletes your account and content. It cannot be undone.",
-                    p,
-                )
-                .w_full(),
+    // Appearance: light and dark, following the system until picked here.
+    let light = !p.dark;
+    column = column.child(ui::section_label("Appearance", p)).child(
+        ui::group("appearance", p).child(
+            ui::switch_row_detail(
+                "Light theme",
+                "Brighter surfaces for daytime.",
+                light,
+                "theme-light",
+                p,
             )
-            .child(
-                ui::danger_button(
-                    "Tap again to delete permanently",
-                    "delete-account-confirm",
-                    p,
-                )
+            .on_press(move |s: &mut State| {
+                s.dark_override = Some(light);
+            }),
+        ),
+    );
+
+    // Account.
+    column = column.child(ui::section_label("Account", p));
+    let mut account = ui::group("account", p).child(
+        col().w_full().padding(14.0).gap(10.0).child(
+            ui::secondary_button("Sign out", "sign-out", p)
+                .w_full()
                 .on_press(|s: &mut State| {
                     s.request(
-                        Action::DeleteAccount,
-                        vec![PendingCall::delete_with_body(
-                            "/v1/auth/account",
-                            json!({ "confirmation": "DELETE" }),
+                        Action::Logout,
+                        vec![PendingCall::post(
+                            "/v1/auth/logout",
+                            json!({ "all_sessions": false }),
                         )],
                     );
-                    s.confirm_delete = false;
                 }),
-            );
+        ),
+    );
+    if state.confirm_delete {
+        account = account.child(ui::row_divider(p)).child(
+            col()
+                .w_full()
+                .px(14.0)
+                .py(14.0)
+                .gap(10.0)
+                .child(
+                    ui::caption(
+                        "This deletes your account and content. It cannot be undone.",
+                        p,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    ui::danger_button(
+                        "Tap again to delete permanently",
+                        "delete-account-confirm",
+                        p,
+                    )
+                    .on_press(|s: &mut State| {
+                        s.request(
+                            Action::DeleteAccount,
+                            vec![PendingCall::delete_with_body(
+                                "/v1/auth/account",
+                                json!({ "confirmation": "DELETE" }),
+                            )],
+                        );
+                        s.confirm_delete = false;
+                    }),
+                ),
+        );
     } else {
-        account = account.child(
-            ui::secondary_button("Delete my account", "delete-account", p)
-                .on_press(|s: &mut State| s.confirm_delete = true),
+        account = account.child(ui::row_divider(p)).child(
+            col().w_full().px(14.0).py(14.0).child(
+                ui::danger_button("Delete my account", "delete-account", p)
+                    .w_full()
+                    .on_press(|s: &mut State| s.confirm_delete = true),
+            ),
         );
     }
+    column = column.child(account);
+
     if cfg!(debug_assertions) {
-        account = account
-            .child(ui::divider(p))
-            .child(ui::micro("Developer connection", p))
-            .child(server_field(state, p));
+        column = column.child(ui::section_label("Developer", p)).child(
+            ui::card("developer", p)
+                .child(ui::micro("Developer connection", p))
+                .child(server_field(state, p)),
+        );
     }
-    column.child(account)
+    column
 }

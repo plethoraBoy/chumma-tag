@@ -12,9 +12,9 @@ use serde_json::Value;
 /// 10.0.2.2; desktop builds talk to localhost. The sign-in screen lets you
 /// override it (for a phone on the same LAN, for example).
 #[cfg(target_os = "android")]
-pub const DEFAULT_API_BASE: &str = "http://10.0.2.2:8080";
+pub const DEFAULT_API_BASE: &str = "http://10.0.2.2:18080";
 #[cfg(not(target_os = "android"))]
-pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_API_BASE: &str = "http://127.0.0.1:18080";
 
 #[derive(Clone, Debug, Default)]
 pub struct Tokens {

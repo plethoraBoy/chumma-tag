@@ -4,22 +4,64 @@ How the product applies the Laws of UX and its visual rules. Mobile tokens live
 in `apps/mobile/rune/src/ui.rs`; screens consume shared tokens instead of
 inventing per-screen colours or component styles.
 
+## The visual world
+
+One language, two appearances: an ink-black ground with graphite cards in the
+dark theme, and a porcelain ground with white cards in the light theme. The
+interface is a quiet instrument: large tight-tracked Inter headlines, a single
+white "do this" pill per screen, sentence-case group labels, hairline borders,
+and generously rounded (24-28 pt) surfaces. There are no gradients, glass
+effects or decorative accents. Green marks presence and success; coral is
+reserved for danger.
+
+### Typography
+
+Inter only, hierarchy through weight and tracking:
+
+| Style | Size / weight | Used for |
+|---|---|---|
+| `DISPLAY` | 40 / 800 | The tab name at the top of each screen |
+| `TITLE` | 33 / 800 | Hero and auth headlines |
+| `HEADING` | 20 / 720 | Card and section headings |
+| `SUBHEAD` | 16 / 650 | Names inside cards |
+| `BODY` | 15 / 450 | Reading copy |
+| `CAPTION` | 13.5 / 450 | Supporting lines under titles |
+| `MICRO` | 11 / 600 | Metadata, counts |
+| `NAV` | 10.5 / 600 | Bottom navigation labels |
+
+Display tracking stays between -0.02 and -0.04 em. Nothing uses a second
+display face, and emoji never stands in for an icon.
+
+### Surfaces and shape
+
+- Cards are flat graphite (`surface`) with a 1 pt hairline border and 24 pt
+  continuous corners. Elevation is declared once: a border, or a shadow, never
+  both.
+- The primary action is a 52 pt white pill with ink text; secondary actions are
+  graphite pills. Destructive actions are a tinted coral pill.
+- Settings are grouped into one card per topic with inset hairline dividers and
+  a sentence-case label above the group.
+- The bottom dock is a floating pill holding four labeled targets; the active
+  tab is a white pill with the icon beside its label, the rest stack icon over
+  label. Green count badges sit on the icon.
+- Touch targets are at least 44 pt, with spacing between adjacent controls.
+
 ## Colour psychology
 
 Solid colours, two themes (light and dark), one semantic meaning per hue. The
 same meaning holds in both themes; only the value changes. The palette is
-intentionally restrained: deep ink and porcelain surfaces, periwinkle actions,
-muted brass highlights, coral danger and mint success.
+intentionally restrained: ink and porcelain surfaces, a white (ink in light)
+action colour, green presence, coral danger.
 
 | Token | Hue | Meaning | Used for |
 |---|---|---|---|
-| `brand` | Periwinkle / indigo | Trust, security, focus | Primary actions, active navigation, selected chips, own chat bubbles |
-| `on_brand` | Theme-paired ink / white | Readability | Text and icons on `brand` |
-| `butter` | Muted brass | Attention and emphasis | Count pills, lightweight highlights and secondary identity accents |
-| `coral` | Muted coral | Urgency and danger | Destructive actions, errors, emergency numbers and explicit encryption warnings |
-| `mint` | Green | Safety, success, presence | Online dots, success banners, live discovery |
-| `lilac` / `peach` / `mint_fill` | Muted pastels | Identity | Avatar accents only - never semantic |
-| `surface` / `surface_alt` | Neutral | Calm ground | Cards, docks, fields |
+| `brand` | White (ink in light) | Action and focus | Primary pills, active navigation, selected chips, own chat bubbles |
+| `on_brand` | Ink (white in light) | Readability | Text and icons on `brand` |
+| `mint` | Green | Safety, success, presence | Online dots, toggles, count badges, live discovery |
+| `coral` | Coral | Urgency and danger | Destructive actions, errors, emergency numbers, encryption warnings |
+| `butter` | Brass | Attention | Rare emphasis only |
+| `lilac` / `peach` / `mint_fill` | Pastels | Identity | Illustration accents only - never semantic |
+| `surface` / `surface_alt` | Neutral | Calm ground | Cards, docks, fields, chips |
 
 Rules:
 
@@ -34,12 +76,12 @@ Rules:
 
 | Law | What it asks | How ChummaTag applies it |
 |---|---|---|
-| Aesthetic-Usability Effect | Pretty reads as usable | One type scale, restrained surfaces, consistent 12–18 pt radii, deliberate spacing; polish is part of correctness |
+| Aesthetic-Usability Effect | Pretty reads as usable | One type scale, restrained surfaces, consistent 24–28 pt card radii, deliberate spacing; polish is part of correctness |
 | Choice Overload | Too many options overwhelm | Discover shows a single card at a time; one primary CTA; secondary actions are visually smaller |
 | Chunking | Group information | Onboarding is one question per step; settings are cards by topic; phone numbers shown in groups |
 | Cognitive Load | Minimise mental effort | Plain-language captions, defaults pre-filled (age 18-99), no jargon in the UI |
 | Doherty Threshold | Feedback under ~400 ms | Press-scale on every control, springing tab highlight, loading states instead of empty ones while busy |
-| Fitts's Law | Bigger, closer targets are faster | Primary actions remain 54 pt tall; compact controls remain at least 42 pt; the bottom dock has four equal, labeled targets |
+| Fitts's Law | Bigger, closer targets are faster | Primary actions are 52 pt tall; compact controls stay at least 44 pt; the bottom dock has four equal, labeled targets |
 | Flow | Immersion needs clear goals and feedback | One decision per screen, immediate confirmation banners, no dead ends (every empty state suggests the next step) |
 | Goal-Gradient Effect | Effort rises near the goal | Five-step progress bars during onboarding with "Step X of 5" |
 | Hick's Law | More choices, slower decisions | Two actions max per card; secondary actions demoted to small buttons |
@@ -60,7 +102,7 @@ Rules:
 | Selective Attention | Focus on goals, filter the rest | Notices appear only as one banner; the sync or device-review state replaces the header status rather than stacking |
 | Serial Position Effect | First and last stick | Primary CTA is last in each form; the most-used tab is first, the profile last |
 | Tesler's Law | Complexity has to live somewhere | Validation and defaults live in the client and server, not in the user's head |
-| Von Restorff Effect | The different one is remembered | Exactly one dominant brand-filled action per screen; brass is a restrained count/highlight accent |
+| Von Restorff Effect | The different one is remembered | Exactly one dominant brand-filled action per screen; mint is the restrained count/presence accent |
 | Working Memory | Keep needed context on screen | OTP screen repeats the number; safety panel repeats device ids with each fingerprint |
 | Zeigarnik Effect | Unfinished tasks stick | Unread "n new" pills, pending-device banner, onboarding progress |
 

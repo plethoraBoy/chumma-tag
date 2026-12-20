@@ -5,7 +5,7 @@
 //! gateway. Network work runs on Rune's worker pool through `Latest`, so the
 //! UI thread never blocks.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod api;
 pub mod backup;
@@ -125,6 +125,30 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("start-session").is_some(), "explicit start button");
         assert!(rt.find("tag").is_none(), "no cards before a session exists");
+    }
+
+    #[test]
+    fn discover_shows_the_saved_age_range_and_opens_the_editor() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(
+            rt.find("age-edit").is_some(),
+            "the age range is on Discover"
+        );
+        assert!(rt.find("age-min").is_none(), "the editor starts closed");
+
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Discover;
+        state.editing_age = true;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("age-min").is_some());
+        assert!(rt.find("age-max").is_some());
+        assert!(rt.find("age-save").is_some());
     }
 
     #[test]

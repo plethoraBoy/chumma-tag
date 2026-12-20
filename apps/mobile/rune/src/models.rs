@@ -67,12 +67,24 @@ pub struct Profile {
     pub interests: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Preferences {
+    #[serde(default)]
+    pub looking_for: Vec<String>,
+    #[serde(default)]
+    pub age_min: Option<i32>,
+    #[serde(default)]
+    pub age_max: Option<i32>,
+    #[serde(default)]
+    pub discoverable: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct MyProfileResponse {
     #[serde(default)]
     pub profile: Option<Profile>,
     #[serde(default)]
-    pub preferences: Option<serde_json::Value>,
+    pub preferences: Option<Preferences>,
     pub onboarding: Onboarding,
 }
 
