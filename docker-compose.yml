@@ -1,5 +1,33 @@
 name: chummatag
 
+# Every backend service runs the same image (built once from
+# Dockerfile.backend) and picks its binary with `command`. Service-to-service
+# URLs point at the compose DNS names instead of the host loopback in .env.
+x-backend: &backend
+  image: chummatag-backend:local
+  build:
+    context: .
+    dockerfile: Dockerfile.backend
+  env_file:
+    - .env
+  environment:
+    DATABASE_URL: "postgres://chummatag:${POSTGRES_PASSWORD:-chummatag_dev_password}@postgres:5432/chummatag"
+    CHAT_DATABASE_URL: "postgres://chummatag_chat:chummatag_chat_dev_password@postgres:5432/chummatag"
+    IDENTITY_SERVICE_URL: "http://identity-service:8081"
+    PROFILE_SERVICE_URL: "http://profile-service:8082"
+    DISCOVERY_SERVICE_URL: "http://discovery-service:8083"
+    MATCHING_SERVICE_URL: "http://matching-service:8084"
+    CHAT_SERVICE_URL: "http://chat-service:8085"
+    TRUST_SAFETY_SERVICE_URL: "http://trust-safety-service:8086"
+    NOTIFICATION_SERVICE_URL: "http://notification-service:8087"
+    ADMIN_SERVICE_URL: "http://admin-service:8088"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+  networks:
+    - chummatag
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -22,6 +50,65 @@ services:
     restart: unless-stopped
     networks:
       - chummatag
+
+  identity-service:
+    <<: *backend
+    command: ["identity-service"]
+
+  profile-service:
+    <<: *backend
+    command: ["profile-service"]
+
+  discovery-service:
+    <<: *backend
+    command: ["discovery-service"]
+
+  matching-service:
+    <<: *backend
+    command: ["matching-service"]
+
+  chat-service:
+    <<: *backend
+    command: ["chat-service"]
+
+  trust-safety-service:
+    <<: *backend
+    command: ["trust-safety-service"]
+
+  notification-service:
+    <<: *backend
+    command: ["notification-service"]
+
+  admin-service:
+    <<: *backend
+    command: ["admin-service"]
+
+  api-gateway:
+    <<: *backend
+    command: ["api-gateway"]
+    ports:
+      - "${API_GATEWAY_PORT:-18080}:${API_GATEWAY_PORT:-18080}"
+    # The gateway is the entry point: it starts after the services it proxies
+    # to, so the graph reads gateway first, then the backends behind it.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_started
+      profile-service:
+        condition: service_started
+      discovery-service:
+        condition: service_started
+      matching-service:
+        condition: service_started
+      chat-service:
+        condition: service_started
+      trust-safety-service:
+        condition: service_started
+      notification-service:
+        condition: service_started
+      admin-service:
+        condition: service_started
 
 volumes:
   chummatag_pgdata:
