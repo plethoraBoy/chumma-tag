@@ -621,7 +621,7 @@ fn tab_bar(state: &State, p: &Palette) -> El {
 /// Concentric radar rings with a sweeping beam while discovery is live.
 fn radar(p: &Palette, active: bool) -> El {
     let size = 264.0;
-    let mut shell = el().w(size).h(size).center();
+    let mut shell = el().w(size).h(size).center().key("radar");
     for (diameter, border) in [
         (size, p.border),
         (192.0, p.border),
@@ -629,7 +629,8 @@ fn radar(p: &Palette, active: bool) -> El {
     ] {
         let inset = (size - diameter) / 2.0;
         shell = shell.child(
-            el().absolute(inset, inset)
+            el().key(format!("ring-{diameter}"))
+                .absolute(inset, inset)
                 .w(diameter)
                 .h(diameter)
                 .radius(diameter / 2.0)
@@ -638,14 +639,21 @@ fn radar(p: &Palette, active: bool) -> El {
     }
     if active {
         shell = shell.child(
-            el().absolute(0.0, 0.0)
+            el().key("sweep")
+                .absolute(0.0, 0.0)
                 .w(size)
                 .h(size)
                 .looping(LoopSpec::rotation(6.0))
                 .child(icon(&ui::ICON_SWEEP, size).color(p.mint)),
         );
     }
-    shell.child(el().w(12.0).h(12.0).radius(6.0).fill(p.mint))
+    shell.child(
+        el().key("radar-center")
+            .w(12.0)
+            .h(12.0)
+            .radius(6.0)
+            .fill(p.mint),
+    )
 }
 
 fn searching_caption(p: &Palette) -> El {
@@ -689,6 +697,7 @@ fn refresh_cards(s: &mut State) {
 fn age_filter(state: &State, p: &Palette) -> El {
     if state.editing_age {
         return col()
+            .key("age-editor")
             .w_full()
             .gap(10.0)
             .child(
@@ -728,7 +737,8 @@ fn age_filter(state: &State, p: &Palette) -> El {
                     ),
             );
     }
-    el().w_full()
+    el().key("age-pill")
+        .w_full()
         .h(62.0)
         .px(16.0)
         .center()
@@ -775,7 +785,8 @@ fn discover(state: &State, p: &Palette) -> El {
     } else {
         "Someone crossed your path"
     };
-    column = column.child(ui::screen_title("Discover", Some(subtitle), None, p));
+    column =
+        column.child(ui::screen_title("Discover", Some(subtitle), None, p).key("discover-title"));
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
@@ -783,7 +794,7 @@ fn discover(state: &State, p: &Palette) -> El {
 
     if !state.discovering {
         return column
-            .child(col().w_full().pt(10.0).pb(4.0).center().child(radar(p, false)))
+            .child(col().key("consent-radar").w_full().pt(10.0).pb(4.0).center().child(radar(p, false)))
             .child(
                 ui::feature_card("consent", p)
                     .child(ui::heading("Crossed paths with someone?", p))
@@ -801,6 +812,7 @@ fn discover(state: &State, p: &Palette) -> El {
             )
             .child(
                 ui::small_button("Refresh cards", "refresh-cards", p)
+                    .key("consent-refresh")
                     .self_start()
                     .on_press(|s: &mut State| refresh_cards(s)),
             );
@@ -810,13 +822,14 @@ fn discover(state: &State, p: &Palette) -> El {
         column = column
             .child(
                 col()
+                    .key("search-radar")
                     .w_full()
                     .pt(16.0)
                     .pb(8.0)
                     .center()
                     .child(radar(p, true)),
             )
-            .child(searching_caption(p));
+            .child(searching_caption(p).key("search-caption"));
         if state.busy {
             column = column.child(ui::loading_state(
                 "Looking around...",
@@ -826,6 +839,7 @@ fn discover(state: &State, p: &Palette) -> El {
         }
         return column.child(
             row()
+                .key("search-actions")
                 .w_full()
                 .justify_center()
                 .gap(10.0)
@@ -891,6 +905,7 @@ fn discover(state: &State, p: &Palette) -> El {
             )
             .child(
                 row()
+                    .key("encounter-actions")
                     .w_full()
                     .gap(12.0)
                     .child(
@@ -926,6 +941,7 @@ fn discover(state: &State, p: &Palette) -> El {
             )
             .child(
                 row()
+                    .key("encounter-status")
                     .w_full()
                     .justify_between()
                     .center_y()
