@@ -2,9 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches:
-      - main
-      - "redesign/**"
+    # Every branch is checked: AGENTS.md forbids pushing unverified code.
   pull_request:
     branches: [main]
 
