@@ -60,7 +60,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Container hardening (non-root, pinned images, caps) | Dockerfile, compose | Discovered |
 | Operational monitoring without secret/content logging | observability + services | Discovered |
 | UTF-8 BOM in migration 0011 removed; all migrations clean | `migrations/` | Implemented (byte-level scan clean; fresh-DB run pending) |
-| CI: fmt, clippy, check, tests, Rune compile/tests, DB migration tests | `.github/workflows` | Discovered |
+| CI: fmt, clippy, check, tests, Rune compile/tests, DB migration tests | `.github/workflows` | Verified (Actions green on `c2ec521`, PR #2) |
 
 ## P2 - mobile, admin console, trusted contact, notifications, UI/UX
 
@@ -78,6 +78,16 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 Deferred until the P0/P1 work is stable: verified badges, QR verification,
 voice notes/calls, disappearing messages, attachment expiry, icebreakers,
 interest suggestions, better recovery, device migration.
+
+## Push and CI enforcement
+
+| Layer | Status |
+|---|---|
+| `AGENTS.md` mandatory pre-push policy | Implemented |
+| `scripts/check-rust-ci.ps1` / `.sh` | Implemented, Tested (full pass) |
+| `.githooks/pre-push` + `core.hooksPath` | Implemented, Tested (blocks a failing check with exit 1; allows a green push) |
+| GitHub Actions on every branch push | Verified (both jobs green on `c2ec521`) |
+| Branch protection on `main` | Verified via API: required checks `Format, lint and test` + `Rune mobile client compile`, strict, no force pushes, no deletions, admins enforced, PR required |
 
 ## Verification commands
 
