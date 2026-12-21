@@ -10,7 +10,7 @@ pub mod handlers;
 use std::sync::Arc;
 
 use axum::middleware;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use chummatag_authentication::{require_auth, require_internal, TokenService};
 use chummatag_config::Settings;

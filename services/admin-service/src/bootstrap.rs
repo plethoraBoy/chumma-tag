@@ -26,18 +26,18 @@ pub async fn ensure_bootstrap_admin(pool: &PgPool, settings: &Settings) -> anyho
     }
 
     let password = settings.admin_bootstrap_password.clone();
-    let mfa_secret = std::env::var("ADMIN_BOOTSTRAP_MFA_SECRET")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    let mfa_secret = settings
+        .admin_bootstrap_mfa_secret
+        .clone()
         .unwrap_or_else(|| DEV_MFA_SECRET.to_string());
 
-    if settings.app_env.is_production() {
-        if password == "ChangeMe-Admin-1!" || mfa_secret == DEV_MFA_SECRET {
-            anyhow::bail!(
-                "refusing to create the bootstrap admin in production with development \
-                 credentials: set ADMIN_BOOTSTRAP_PASSWORD and ADMIN_BOOTSTRAP_MFA_SECRET"
-            );
-        }
+    if settings.app_env.is_production()
+        && (password == chummatag_config::DEV_ADMIN_PASSWORD || mfa_secret == DEV_MFA_SECRET)
+    {
+        anyhow::bail!(
+            "refusing to create the bootstrap admin in production with development \
+             credentials: set ADMIN_BOOTSTRAP_PASSWORD and ADMIN_BOOTSTRAP_MFA_SECRET"
+        );
     }
 
     let password_hash = hash_password(&password)?;

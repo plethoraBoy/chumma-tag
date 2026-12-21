@@ -36,6 +36,27 @@ const PIN_LOCK_MINUTES: i32 = 15;
 /// Genesis of the transparency hash chain.
 const GENESIS_HASH: [u8; 32] = [0u8; 32];
 
+/// `(user_id, identity_key, signing_key, revoked_at)` from `messaging.device_identities`.
+type DeviceIdentityRow = (Uuid, String, Option<String>, Option<DateTime<Utc>>);
+
+/// `(signing_key, approved_at, revoked_at)` of the device approving another.
+type ApproverDeviceRow = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// `(user_id, identity_key, approved_at, revoked_at)` of a device being approved.
+type TargetDeviceRow = (Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// `(user_id, approved_at, revoked_at)` of a device being approved by PIN.
+type TargetDeviceStatusRow = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// `(device_id, identity_key, created_at, revoked_at, approved_at)` for the device list.
+type DeviceListRow = (
+    Uuid,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
 /// Public keys are base64 (optionally unpadded/url-safe). Reject anything that
 /// is not a plausible key encoding; the server never interprets the bytes, but
 /// it does check that a key is exactly one 32-byte Curve25519 public key.
@@ -107,7 +128,7 @@ pub async fn register_device(
     }
 
     let mut tx = state.pool.begin().await?;
-    let existing: Option<(Uuid, String, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let existing: Option<DeviceIdentityRow> = sqlx::query_as(
         "SELECT user_id, identity_key, signing_key, revoked_at
          FROM messaging.device_identities WHERE device_id = $1",
     )
@@ -282,15 +303,14 @@ async fn verify_approved_device(
     message: &str,
     signature: &str,
 ) -> ApiResult<()> {
-    let approver: Option<(Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT signing_key, approved_at, revoked_at FROM messaging.device_identities
+    let approver: Option<ApproverDeviceRow> = sqlx::query_as(
+        "SELECT signing_key, approved_at, revoked_at FROM messaging.device_identities
              WHERE device_id = $1 AND user_id = $2",
-        )
-        .bind(device_id)
-        .bind(user)
-        .fetch_optional(&mut **tx)
-        .await?;
+    )
+    .bind(device_id)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?;
     let Some((signing_key, approved, revoked)) = approver else {
         return Err(ApiError::not_found("approving device not found"));
     };
@@ -321,7 +341,7 @@ fn to_hex(bytes: &[u8]) -> String {
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -500,14 +520,13 @@ pub async fn approve_device(
         return Err(ApiError::unprocessable("a device cannot approve itself"));
     }
     let mut tx = state.pool.begin().await?;
-    let target: Option<(Uuid, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT user_id, identity_key, approved_at, revoked_at
+    let target: Option<TargetDeviceRow> = sqlx::query_as(
+        "SELECT user_id, identity_key, approved_at, revoked_at
              FROM messaging.device_identities WHERE device_id = $1",
-        )
-        .bind(device_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    )
+    .bind(device_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some((owner, identity_key, approved_at, revoked_at)) = target else {
         return Err(ApiError::not_found("device not found"));
     };
@@ -539,7 +558,15 @@ pub async fn approve_device(
     .bind(body.approver_device_id)
     .execute(&mut *tx)
     .await?;
-    append_key_log(&mut tx, user.user_id, device_id, "approve", &identity_key, None).await?;
+    append_key_log(
+        &mut tx,
+        user.user_id,
+        device_id,
+        "approve",
+        &identity_key,
+        None,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -681,7 +708,7 @@ pub async fn approve_device_with_pin(
     Json(body): Json<PinApprovalRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut tx = state.pool.begin().await?;
-    let target: Option<(Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let target: Option<TargetDeviceStatusRow> = sqlx::query_as(
         "SELECT user_id, approved_at, revoked_at FROM messaging.device_identities
          WHERE device_id = $1",
     )
@@ -844,7 +871,15 @@ pub async fn revoke_device(
         .bind(device_id)
         .execute(&mut *tx)
         .await?;
-    append_key_log(&mut tx, user.user_id, device_id, "revoke", &identity_key, None).await?;
+    append_key_log(
+        &mut tx,
+        user.user_id,
+        device_id,
+        "revoke",
+        &identity_key,
+        None,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -871,17 +906,16 @@ pub async fn list_devices(
             ));
         }
     }
-    let rows: Vec<(Uuid, String, DateTime<Utc>, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT device_id, identity_key, created_at, revoked_at, approved_at
+    let rows: Vec<DeviceListRow> = sqlx::query_as(
+        "SELECT device_id, identity_key, created_at, revoked_at, approved_at
              FROM messaging.device_identities
              WHERE user_id = $1 AND ($2 OR approved_at IS NOT NULL)
              ORDER BY created_at ASC",
-        )
-        .bind(target)
-        .bind(own)
-        .fetch_all(&state.pool)
-        .await?;
+    )
+    .bind(target)
+    .bind(own)
+    .fetch_all(&state.pool)
+    .await?;
     let devices = rows
         .into_iter()
         .map(

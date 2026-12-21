@@ -3,7 +3,7 @@
 //! Events are written in the same transaction as the inbox row, then claimed
 //! with `FOR UPDATE SKIP LOCKED` so several instances can drain the queue.
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -17,6 +17,9 @@ pub struct DispatchOutcome {
 }
 
 const MAX_ATTEMPTS: i32 = 10;
+
+/// Raw row from `notifications.notifications` for push delivery.
+type PushNotificationRow = (String, String, String, Option<DateTime<Utc>>, DateTime<Utc>);
 
 pub async fn dispatch_pending(state: &AppState) -> anyhow::Result<DispatchOutcome> {
     let mut tx = state.pool.begin().await?;
@@ -72,13 +75,7 @@ async fn deliver(state: &AppState, payload: &Value) -> Result<(), String> {
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or("malformed push payload")?;
 
-    let row: Option<(
-        String,
-        String,
-        String,
-        Option<DateTime<chrono::Utc>>,
-        DateTime<chrono::Utc>,
-    )> = sqlx::query_as(
+    let row: Option<PushNotificationRow> = sqlx::query_as(
         "SELECT kind, title, body, read_at, created_at
              FROM notifications.notifications WHERE id = $1 AND user_id = $2",
     )

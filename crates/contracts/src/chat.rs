@@ -152,7 +152,7 @@ pub enum ChatServerEvent {
         user_id: Uuid,
     },
     Message {
-        message: Message,
+        message: Box<Message>,
     },
     Read {
         conversation_id: Uuid,

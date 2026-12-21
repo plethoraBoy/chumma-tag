@@ -1,10 +1,10 @@
 //! Server-rendered HTML for the admin console. Dynamic text is escaped and
 //! presentation remains independent from the authentication and moderation APIs.
 
+use crate::session::AdminUser;
 use axum::http::StatusCode;
 use axum::response::Html;
 use chummatag_contracts::AdminRole;
-use crate::session::AdminUser;
 
 pub fn escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -113,11 +113,29 @@ fn nav_link(title: &str, active_title: &str, href: &str, index: &str, label: &st
 fn nav(admin: &AdminUser, title: &str) -> String {
     let mut links = String::new();
     links.push_str(&nav_link(title, "Dashboard", "/admin", "01", "Dashboard"));
-    links.push_str(&nav_link(title, "Reports", "/admin/reports", "02", "Reports"));
-    links.push_str(&nav_link(title, "Appeals", "/admin/appeals", "03", "Appeals"));
+    links.push_str(&nav_link(
+        title,
+        "Reports",
+        "/admin/reports",
+        "02",
+        "Reports",
+    ));
+    links.push_str(&nav_link(
+        title,
+        "Appeals",
+        "/admin/appeals",
+        "03",
+        "Appeals",
+    ));
     links.push_str(&nav_link(title, "Audit", "/admin/audit", "04", "Audit log"));
     if admin.role == AdminRole::SuperAdmin {
-        links.push_str(&nav_link(title, "Accounts", "/admin/accounts", "05", "Admin accounts"));
+        links.push_str(&nav_link(
+            title,
+            "Accounts",
+            "/admin/accounts",
+            "05",
+            "Admin accounts",
+        ));
     }
     let initial = admin
         .display_name
@@ -141,8 +159,11 @@ fn nav(admin: &AdminUser, title: &str) -> String {
   <button class="signout-button" type="submit">Sign out</button>
  </form>
 </div></header>"#,
-        links = links, initial = escape(&initial), name = escape(&admin.display_name),
-        role = escape(admin.role.as_str()), csrf = escape(&admin.csrf)
+        links = links,
+        initial = escape(&initial),
+        name = escape(&admin.display_name),
+        role = escape(admin.role.as_str()),
+        csrf = escape(&admin.csrf)
     )
 }
 
@@ -154,7 +175,8 @@ pub fn page(title: &str, admin: &AdminUser, body: &str) -> Html<String> {
 <title>{title} · ChummaTag Admin</title><style>{STYLE}</style></head>
 <body class="admin-body"><a class="skip-link" href="#main-content">Skip to main content</a>
 {nav}<main id="main-content" tabindex="-1"><div class="page-shell">{body}</div></main></body></html>"##,
-        nav = nav(admin, title), title = escape(title)
+        nav = nav(admin, title),
+        title = escape(title)
     ))
 }
 
@@ -206,7 +228,8 @@ pub fn error_page(status: StatusCode, message: &str) -> Html<String> {
 <body class="admin-body"><main class="error-page"><div class="card">
 <h1>{code}</h1><div class="notice error" role="alert">{message}</div>
 <p><a href="/admin">Back to the dashboard</a></p></div></main></body></html>"#,
-        code = status.as_u16(), message = escape(message)
+        code = status.as_u16(),
+        message = escape(message)
     ))
 }
 
@@ -219,8 +242,11 @@ pub fn badge(status: &str) -> String {
     } else {
         "neutral"
     };
-    format!(r#"<span class="badge {class}">{text}</span>"#,
-        class = escape(class), text = escape(&status.replace('_', " ")))
+    format!(
+        r#"<span class="badge {class}">{text}</span>"#,
+        class = escape(class),
+        text = escape(&status.replace('_', " "))
+    )
 }
 
 #[cfg(test)]
@@ -229,8 +255,10 @@ mod tests {
 
     #[test]
     fn escapes_html_metacharacters() {
-        assert_eq!(escape("<script>alert('x' & \"y\")</script>"),
-            "&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;");
+        assert_eq!(
+            escape("<script>alert('x' & \"y\")</script>"),
+            "&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;"
+        );
     }
 
     #[test]

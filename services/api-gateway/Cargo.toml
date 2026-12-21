@@ -12,13 +12,8 @@ name = "api-gateway"
 path = "src/main.rs"
 
 [dependencies]
-chummatag-common.workspace = true
 chummatag-config.workspace = true
-chummatag-contracts.workspace = true
-chummatag-database.workspace = true
-chummatag-authentication.workspace = true
 chummatag-observability.workspace = true
-chummatag-test-utils.workspace = true
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -35,7 +30,5 @@ tower-http.workspace = true
 http.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
-async-trait.workspace = true
-futures.workspace = true
 [dev-dependencies]
 tokio.workspace = true

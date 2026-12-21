@@ -8,8 +8,8 @@ use base64::Engine;
 use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_chat::e2ee::{approve_device, claim_bundle, register_device, revoke_device};
 use chummatag_chat::handlers::{
-    internal_create_conversation, list_messages, send_message_core, upload_attachment, AttachmentBody,
-    BeforeQuery,
+    internal_create_conversation, list_messages, send_message_core, upload_attachment,
+    AttachmentBody, BeforeQuery,
 };
 use chummatag_chat::{AppState, ChatEnvelope};
 use chummatag_common::ApiError;
@@ -76,7 +76,7 @@ fn identity(device: Uuid) -> String {
 /// Register a device and return its signing account (for approvals).
 async fn register(state: &AppState, user: Uuid, device: Uuid) -> vodozemac::olm::Account {
     let account = vodozemac::olm::Account::new();
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::Json(DeviceKeyUpload {
@@ -104,7 +104,7 @@ async fn approve(
 ) {
     let message = device_approval_message(user, device, &identity(device));
     let signature = approver.sign(message.as_bytes()).to_base64();
-    approve_device(
+    let _ = approve_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::extract::Path(device),
@@ -213,7 +213,7 @@ async fn ciphertext_messages_are_stored_opaque_and_validated() {
     assert!(matches!(stolen, ApiError::Forbidden(_)));
 
     // Revoked devices cannot send either.
-    revoke_device(
+    let _ = revoke_device(
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(device),

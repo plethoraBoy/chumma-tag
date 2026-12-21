@@ -89,7 +89,7 @@ async fn notify_is_idempotent_and_pushes_to_active_devices() {
     };
     let user = Uuid::new_v4();
 
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::Json(RegisterDeviceRequest {
@@ -102,7 +102,7 @@ async fn notify_is_idempotent_and_pushes_to_active_devices() {
     .unwrap();
 
     for _ in 0..2 {
-        internal_notify(
+        let _ = internal_notify(
             axum::extract::State(state.clone()),
             headers(Some("event-1")),
             axum::Json(notify_body(user, "match")),
@@ -141,7 +141,7 @@ async fn preferences_suppress_push_but_keep_the_inbox_entry() {
         return;
     };
     let user = Uuid::new_v4();
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::Json(RegisterDeviceRequest {
@@ -152,7 +152,7 @@ async fn preferences_suppress_push_but_keep_the_inbox_entry() {
     )
     .await
     .unwrap();
-    update_preferences(
+    let _ = update_preferences(
         axum::extract::State(state.clone()),
         auth(user),
         axum::Json(UpdateNotificationPreferencesRequest {
@@ -220,7 +220,7 @@ async fn inbox_read_state_and_device_revocation() {
     .await
     .unwrap()
     .0;
-    internal_notify(
+    let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-3b")),
         axum::Json(notify_body(user, "safety")),
@@ -229,7 +229,7 @@ async fn inbox_read_state_and_device_revocation() {
     .unwrap();
 
     let notification_id: Uuid = first["id"].as_str().unwrap().parse().unwrap();
-    mark_read(
+    let _ = mark_read(
         axum::extract::State(state.clone()),
         auth(user),
         axum::extract::Path(notification_id),
@@ -252,7 +252,7 @@ async fn inbox_read_state_and_device_revocation() {
     .unwrap_err();
     assert!(matches!(err, chummatag_common::ApiError::NotFound(_)));
 
-    read_all(axum::extract::State(state.clone()), auth(user))
+    let _ = read_all(axum::extract::State(state.clone()), auth(user))
         .await
         .unwrap();
     let inbox = list(axum::extract::State(state.clone()), auth(user))
@@ -262,14 +262,14 @@ async fn inbox_read_state_and_device_revocation() {
     assert_eq!(inbox.unread_count, 0);
 
     // Revoked devices get no push.
-    revoke_device(
+    let _ = revoke_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::extract::Path(device_id),
     )
     .await
     .unwrap();
-    internal_notify(
+    let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-3c")),
         axum::Json(notify_body(user, "social")),
@@ -304,7 +304,7 @@ async fn purge_removes_tokens_inbox_preferences_and_events() {
         return;
     };
     let user = Uuid::new_v4();
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
         axum::Json(RegisterDeviceRequest {
@@ -315,18 +315,18 @@ async fn purge_removes_tokens_inbox_preferences_and_events() {
     )
     .await
     .unwrap();
-    internal_notify(
+    let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-4")),
         axum::Json(notify_body(user, "match")),
     )
     .await
     .unwrap();
-    get_preferences(axum::extract::State(state.clone()), auth(user))
+    let _ = get_preferences(axum::extract::State(state.clone()), auth(user))
         .await
         .unwrap();
 
-    internal_purge(
+    let _ = internal_purge(
         axum::extract::State(state.clone()),
         axum::extract::Path(user),
     )

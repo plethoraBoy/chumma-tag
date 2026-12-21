@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::extract::{Extension, Form, Path, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use chummatag_admin::backend::{AccountStatus, IdentityAdmin, ModerationApi};
 use chummatag_admin::bootstrap::{ensure_bootstrap_admin, DEV_MFA_SECRET};
 use chummatag_admin::handlers::{
@@ -192,6 +192,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
 
     let response = login(
         State(state.clone()),
+        HeaderMap::new(),
         Form(LoginForm {
             email: "admin@chummatag.local".into(),
             password: "wrong-password".into(),
@@ -204,6 +205,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     // A bad TOTP fails even with the right password.
     let response = login(
         State(state.clone()),
+        HeaderMap::new(),
         Form(LoginForm {
             email: "admin@chummatag.local".into(),
             password: "ChangeMe-Admin-1!".into(),
@@ -217,6 +219,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     for _ in 0..3 {
         let _ = login(
             State(state.clone()),
+            HeaderMap::new(),
             Form(LoginForm {
                 email: "admin@chummatag.local".into(),
                 password: "wrong-password".into(),
@@ -225,7 +228,12 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
         )
         .await;
     }
-    let locked = login(State(state.clone()), Form(login_form("ChangeMe-Admin-1!"))).await;
+    let locked = login(
+        State(state.clone()),
+        HeaderMap::new(),
+        Form(login_form("ChangeMe-Admin-1!")),
+    )
+    .await;
     assert_eq!(locked.status(), StatusCode::UNAUTHORIZED);
     assert!(locked.headers().get(header::SET_COOKIE).is_none());
 
@@ -234,7 +242,12 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
         .execute(&state.pool)
         .await
         .unwrap();
-    let ok = login(State(state.clone()), Form(login_form("ChangeMe-Admin-1!"))).await;
+    let ok = login(
+        State(state.clone()),
+        HeaderMap::new(),
+        Form(login_form("ChangeMe-Admin-1!")),
+    )
+    .await;
     assert_eq!(ok.status(), StatusCode::SEE_OTHER);
     assert!(ok.headers().get(header::SET_COOKIE).is_some());
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.admin_sessions")
@@ -298,14 +311,15 @@ async fn moderator_resolution_requires_csrf_and_writes_audit() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    let recorded = moderation.resolved.lock().unwrap();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].0, report_id);
-    assert_eq!(recorded[0].1.resolver_id, moderator.admin_id);
-    let restriction = recorded[0].1.restriction.as_ref().expect("restriction");
-    assert_eq!(restriction.user_id, target);
-    assert_eq!(restriction.action, "suspend");
-    drop(recorded);
+    {
+        let recorded = moderation.resolved.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, report_id);
+        assert_eq!(recorded[0].1.resolver_id, moderator.admin_id);
+        let restriction = recorded[0].1.restriction.as_ref().expect("restriction");
+        assert_eq!(restriction.user_id, target);
+        assert_eq!(restriction.action, "suspend");
+    }
 
     let audit: (String, String) = sqlx::query_as(
         "SELECT action, actor_email FROM platform.audit_logs ORDER BY created_at DESC LIMIT 1",

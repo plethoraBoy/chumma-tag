@@ -19,7 +19,6 @@ chummatag-database.workspace = true
 chummatag-authentication.workspace = true
 chummatag-observability.workspace = true
 chummatag-platform-adapters.workspace = true
-chummatag-test-utils.workspace = true
 axum.workspace = true
 tokio.workspace = true
 sqlx.workspace = true
@@ -38,6 +37,6 @@ http.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
-futures.workspace = true
 [dev-dependencies]
 tokio.workspace = true
+chummatag-test-utils.workspace = true

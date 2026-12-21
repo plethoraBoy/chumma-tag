@@ -79,7 +79,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
     };
     let (a, b) = (new_user(&state.pool).await, new_user(&state.pool).await);
 
-    block(
+    let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
         axum::Json(BlockRequest { user_id: b }),
@@ -108,7 +108,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
     assert_eq!(listed.users[0].user_id, b);
 
     // Repeat blocking is idempotent (and the unique row is kept).
-    block(
+    let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
         axum::Json(BlockRequest { user_id: b }),
@@ -121,7 +121,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
         .unwrap();
     assert_eq!(rows, 1);
 
-    unblock(
+    let _ = unblock(
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(b),
@@ -289,7 +289,7 @@ async fn accepted_appeal_revokes_the_restriction() {
     .unwrap_err();
     assert!(matches!(err, ApiError::Conflict(_)));
 
-    internal_resolve_appeal(
+    let _ = internal_resolve_appeal(
         axum::extract::State(state.clone()),
         axum::extract::Path(appeal_id),
         axum::Json(ResolveAppealAdminRequest {
@@ -380,14 +380,14 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let (a, b) = (new_user(&state.pool).await, new_user(&state.pool).await);
     let admin = Uuid::new_v4();
 
-    block(
+    let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
         axum::Json(BlockRequest { user_id: b }),
     )
     .await
     .unwrap();
-    report(
+    let _ = report(
         axum::extract::State(state.clone()),
         auth(b),
         axum::Json(ReportRequest {
@@ -412,7 +412,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     .await
     .unwrap()
     .0;
-    appeal(
+    let _ = appeal(
         axum::extract::State(state.clone()),
         auth(b),
         axum::Json(AppealRequest {
@@ -422,7 +422,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     )
     .await
     .unwrap();
-    update_settings(
+    let _ = update_settings(
         axum::extract::State(state.clone()),
         auth(b),
         axum::Json(UpdateSafetySettingsRequest {
@@ -433,7 +433,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     .await
     .unwrap();
 
-    internal_purge(axum::extract::State(state.clone()), axum::extract::Path(b))
+    let _ = internal_purge(axum::extract::State(state.clone()), axum::extract::Path(b))
         .await
         .unwrap();
 

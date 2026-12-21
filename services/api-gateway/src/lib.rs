@@ -49,7 +49,7 @@ pub struct GatewayState {
 impl GatewayState {
     pub fn new(routes: Vec<(String, String)>, chat_ws: Option<String>) -> Self {
         let mut routes = routes;
-        routes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        routes.sort_by_key(|route| std::cmp::Reverse(route.0.len()));
         Self {
             routes: Arc::new(routes),
             rate: RateLimiter::new(240, Duration::from_secs(60)),

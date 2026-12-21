@@ -1,0 +1,7 @@
+# Shell scripts and Git hooks must keep LF endings on every platform so they
+# stay executable under Git Bash and Linux.
+.githooks/*    text eol=lf
+scripts/*.sh   text eol=lf
+
+*.rs           text eol=lf
+*.sql          text eol=lf

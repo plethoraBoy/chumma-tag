@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
         profiles,
         events: events.clone(),
     };
-    spawn_pg_listener(pool.clone(), events);
+    spawn_pg_listener(pool.clone(), events).await?;
     let app = router(state).merge(chummatag_observability::health_router(pool));
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     chummatag_observability::serve("chat-service", addr, app).await

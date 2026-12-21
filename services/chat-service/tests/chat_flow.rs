@@ -124,7 +124,9 @@ async fn conversation_is_created_once_and_messages_flow() {
 
     // Real-time: the LISTEN/NOTIFY bridge must deliver the message to each
     // participant (envelopes are filtered per user, so one event per user).
-    spawn_pg_listener(state.pool.clone(), events.clone());
+    spawn_pg_listener(state.pool.clone(), events.clone())
+        .await
+        .expect("listener starts");
     let mut rx = events.subscribe();
     let message = send_message_core(&state, conversation_id, a, text("hello there"))
         .await
@@ -278,7 +280,7 @@ async fn purge_erases_content_and_closes_conversations() {
         .await
         .unwrap();
 
-    internal_purge(axum::extract::State(state.clone()), axum::extract::Path(a))
+    let _ = internal_purge(axum::extract::State(state.clone()), axum::extract::Path(a))
         .await
         .unwrap();
 

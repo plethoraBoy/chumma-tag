@@ -29,6 +29,30 @@ pub const RESTRICTION_ACTIONS: &[&str] = &[
     "ban",
 ];
 
+/// Raw row from `trust_safety.reports` for the reporter's own list.
+type MyReportRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+);
+
+/// Raw row from `trust_safety.reports` for the moderation queue.
+type ModerationReportRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    String,
+    Option<String>,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    String,
+);
+
 fn validate_action(action: &str) -> ApiResult<()> {
     if RESTRICTION_ACTIONS.contains(&action) {
         Ok(())
@@ -229,14 +253,7 @@ pub async fn my_reports(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> ApiResult<Json<MyReportsResponse>> {
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        String,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-    )> = sqlx::query_as(
+    let rows: Vec<MyReportRow> = sqlx::query_as(
         "SELECT id, category, severity, status, created_at, resolved_at
          FROM trust_safety.reports WHERE reporter_id = $1
          ORDER BY created_at DESC LIMIT 50",
@@ -534,18 +551,7 @@ pub async fn internal_list_reports(
         return Err(ApiError::unprocessable("unknown report status filter"));
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let rows: Vec<(
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        Option<String>,
-        String,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
+    let rows: Vec<ModerationReportRow> = sqlx::query_as(
         "SELECT id, reporter_id, target_user_id, category, details, status,
                 created_at, resolved_at, resolution, severity
          FROM trust_safety.reports

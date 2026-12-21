@@ -11,15 +11,15 @@ use chummatag_chat::e2ee::{
 };
 use chummatag_chat::{AppState, ChatEnvelope};
 use chummatag_common::ApiError;
+use chummatag_contracts::transparency_checkpoint_message;
 use chummatag_contracts::{
     approval_pin_message, device_approval_message, DeviceApprovalRequest, DeviceKeyUpload,
     OneTimeKeyUpload, PinApprovalRequest, SetApprovalPinRequest,
 };
 use chummatag_test_utils::TestDb;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use tokio::sync::broadcast;
 use uuid::Uuid;
-use chummatag_contracts::transparency_checkpoint_message;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 async fn setup() -> Option<(TestDb, AppState)> {
     if !chummatag_test_utils::db_available().await {
@@ -135,7 +135,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     // A third device, also pending, to prove a pending device cannot approve.
     let third = Uuid::new_v4();
     let third_signer = vodozemac::olm::Account::new();
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::Json(DeviceKeyUpload {
@@ -187,7 +187,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     .unwrap_err();
     assert!(matches!(forged, ApiError::Forbidden(_)));
 
-    approve_device(
+    let _ = approve_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
@@ -233,7 +233,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     assert!(matches!(exhausted, ApiError::Conflict(_)));
 
     // Revoking the tablet leaves the phone claimable.
-    revoke_device(
+    let _ = revoke_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
@@ -273,7 +273,7 @@ async fn blocks_stop_bundle_claims_and_device_ownership_is_enforced() {
     let device = Uuid::new_v4();
     open_conversation(&state.pool, alice, bob).await;
 
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::Json(DeviceKeyUpload {
@@ -344,11 +344,8 @@ async fn device_directory_lists_public_keys_and_respects_blocks() {
 
     let first_signer = vodozemac::olm::Account::new();
     let second_signer = vodozemac::olm::Account::new();
-    for (device, seed, signer) in [
-        (first, 7u8, &first_signer),
-        (second, 8u8, &second_signer),
-    ] {
-        register_device(
+    for (device, seed, signer) in [(first, 7u8, &first_signer), (second, 8u8, &second_signer)] {
+        let _ = register_device(
             axum::extract::State(state.clone()),
             auth(bob),
             axum::Json(DeviceKeyUpload {
@@ -375,7 +372,7 @@ async fn device_directory_lists_public_keys_and_respects_blocks() {
     assert_eq!(hidden.devices[0].device_id, first);
 
     let message = device_approval_message(bob, second, &key(8));
-    approve_device(
+    let _ = approve_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(second),
@@ -386,7 +383,7 @@ async fn device_directory_lists_public_keys_and_respects_blocks() {
     )
     .await
     .unwrap();
-    revoke_device(
+    let _ = revoke_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(second),
@@ -493,7 +490,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
     assert!(matches!(unsigned, ApiError::Forbidden(_)));
 
     let message = approval_pin_message(bob, phone, "246810");
-    set_approval_pin(
+    let _ = set_approval_pin(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::Json(SetApprovalPinRequest {
@@ -518,7 +515,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
     .await
     .unwrap_err();
     assert!(matches!(wrong, ApiError::Forbidden(_)));
-    approve_device_with_pin(
+    let _ = approve_device_with_pin(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
@@ -558,7 +555,10 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
         .await
         .unwrap_err();
         if attempt < 4 {
-            assert!(matches!(failed, ApiError::Forbidden(_)), "attempt {attempt}");
+            assert!(
+                matches!(failed, ApiError::Forbidden(_)),
+                "attempt {attempt}"
+            );
         } else {
             assert!(matches!(failed, ApiError::TooManyRequests(_)));
         }
@@ -594,7 +594,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     let (phone, tablet) = (Uuid::new_v4(), Uuid::new_v4());
     let phone_signer = vodozemac::olm::Account::new();
 
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::Json(DeviceKeyUpload {
@@ -606,7 +606,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     )
     .await
     .unwrap();
-    register_device(
+    let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::Json(DeviceKeyUpload {
@@ -619,7 +619,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     .await
     .unwrap();
     let message = device_approval_message(bob, tablet, &key(5));
-    approve_device(
+    let _ = approve_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
@@ -630,7 +630,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     )
     .await
     .unwrap();
-    revoke_device(
+    let _ = revoke_device(
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
