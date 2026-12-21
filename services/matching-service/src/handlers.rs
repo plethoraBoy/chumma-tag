@@ -391,17 +391,16 @@ pub async fn internal_purge(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    // Matches are closed for the peer and then removed: a deleted person must
+    // not remain addressable through a match.
+    sqlx::query("DELETE FROM matching.matches WHERE user_a = $1 OR user_b = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    // Drop any queued event that references the deleted person so a stale
+    // worker cannot recreate a conversation or notification for them.
     sqlx::query(
-        "UPDATE matching.matches SET status = 'unmatched', unmatched_at = now(),
-         reason = 'account_deleted'
-         WHERE (user_a = $1 OR user_b = $1) AND status = 'active'",
-    )
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "DELETE FROM matching.outbox_events WHERE payload->>'user_id' = $1::text
-           AND event_type = 'tag.sent'",
+        "DELETE FROM matching.outbox_events WHERE payload::text LIKE '%' || $1::text || '%'",
     )
     .bind(user_id)
     .execute(&mut *tx)

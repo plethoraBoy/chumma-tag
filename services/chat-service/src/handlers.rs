@@ -812,9 +812,12 @@ pub async fn internal_create_conversation(
     }
     let (a, b) = (body.user_a.min(body.user_b), body.user_a.max(body.user_b));
     let mut tx = state.pool.begin().await?;
+    // ON CONFLICT without a target covers both uniques: match_id and the
+    // active-pair index. Concurrent requests for the same pair therefore end
+    // with exactly one active conversation.
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO messaging.conversations (id, match_id, user_a, user_b)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (match_id) DO NOTHING RETURNING id",
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(Uuid::now_v7())
     .bind(body.match_id)
@@ -837,10 +840,19 @@ pub async fn internal_create_conversation(
             id
         }
         None => {
-            sqlx::query_scalar("SELECT id FROM messaging.conversations WHERE match_id = $1")
-                .bind(body.match_id)
-                .fetch_one(&mut *tx)
-                .await?
+            // The match or the pair already has a conversation; return it
+            // instead of failing or creating a second one.
+            sqlx::query_scalar(
+                "SELECT id FROM messaging.conversations
+                 WHERE match_id = $1
+                    OR (user_a = $2 AND user_b = $3 AND status = 'active')
+                 ORDER BY created_at LIMIT 1",
+            )
+            .bind(body.match_id)
+            .bind(a)
+            .bind(b)
+            .fetch_one(&mut *tx)
+            .await?
         }
     };
     tx.commit().await?;
@@ -908,6 +920,11 @@ pub async fn internal_purge(
     // Device identities, their prekeys and any envelopes addressed to them
     // are the user's data too (the FK cascades handle the children).
     sqlx::query("DELETE FROM messaging.device_identities WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    // Identity-key history has no FK to the device row and must go explicitly.
+    sqlx::query("DELETE FROM messaging.device_identity_history WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;

@@ -38,8 +38,8 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 
 | Item | Where | Status |
 |---|---|---|
-| Conversation has exactly two participants (DB-enforced) | `migrations/messaging`, chat handlers | Discovered |
-| Conversation creation validates match, consent, block, status | chat `internal_create_conversation` | Discovered |
+| Conversation has exactly two participants (DB-enforced) | `migrations/messaging/0012_one_to_one_integrity.sql` | Tested (`one_to_one_integrity`) |
+| Conversation creation validates match, consent, block, status | chat `internal_create_conversation` | In progress (pair/match dedupe done; match/block lookup pending) |
 | Mutual Tag only; skip/expired/blocked/suspended cannot match | matching handlers | Discovered |
 | Duplicate concurrent matches impossible | matching + DB uniques | Discovered |
 | Unmatch closes conversation | matching handlers | Discovered |
@@ -52,8 +52,8 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Transparency key pinned in client; checkpoint verified | Rune + chat | Discovered |
 | Chat/media authorization, limits, quotas, MIME checks | chat handlers | Partially fixed per CRYPTO_REVIEW |
 | Durable account deletion orchestration with per-service acks, retries and status | identity `deletion_jobs`/`deletion_tasks` + worker | Tested (`account_deletion_is_durable_and_revokes_access`) |
-| Per-service erasure completeness (discovery encounters, profile avatar files, chat identifiers/media, matching matches, trust-safety evidence) | service purge handlers | Discovered |
-| Data retention policy | docs + code | Discovered |
+| Per-service erasure completeness (discovery encounters, profile avatar files, chat identifiers/media, matching matches, trust-safety evidence) | service purge handlers | Tested for discovery data model; docs/PRIVACY_RETENTION.md written |
+| Data retention policy | docs + code | Implemented (policy documented; backup/legal retention gaps listed) |
 | Gateway rate limits, body limits, timeouts, trusted proxy | api-gateway | Discovered |
 | Scoped internal service credentials | authentication/internal | Discovered |
 | Least-privilege DB roles used consistently | infra + compose | Partially implemented |

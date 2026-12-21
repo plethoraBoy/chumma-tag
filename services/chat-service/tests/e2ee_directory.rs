@@ -53,8 +53,22 @@ fn key(seed: u8) -> String {
 }
 
 /// Create an active conversation so the key directory is authorized.
+/// Reuses the pair's active conversation: the database allows at most one.
 async fn open_conversation(pool: &sqlx::PgPool, a: Uuid, b: Uuid) {
     let (a, b) = (a.min(b), a.max(b));
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM messaging.conversations
+         WHERE user_a = $1 AND user_b = $2 AND status = 'active'",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    if existing.is_some() {
+        return;
+    }
+    let mut tx = pool.begin().await.unwrap();
     let conversation = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO messaging.conversations (id, match_id, user_a, user_b)
@@ -64,7 +78,7 @@ async fn open_conversation(pool: &sqlx::PgPool, a: Uuid, b: Uuid) {
     .bind(Uuid::now_v7())
     .bind(a)
     .bind(b)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
     for user in [a, b] {
@@ -74,10 +88,11 @@ async fn open_conversation(pool: &sqlx::PgPool, a: Uuid, b: Uuid) {
         )
         .bind(conversation)
         .bind(user)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .unwrap();
     }
+    tx.commit().await.unwrap();
 }
 
 #[tokio::test]

@@ -511,6 +511,14 @@ pub async fn delete_me(
 
 async fn purge_user(state: &AppState, user_id: Uuid) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
+    // Avatar files are user media too; collect the URLs before the rows go.
+    let avatars: Vec<String> = sqlx::query_scalar(
+        "SELECT avatar_url FROM profiles.profiles
+         WHERE user_id = $1 AND avatar_url IS NOT NULL",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM profiles.profiles WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
@@ -528,6 +536,24 @@ async fn purge_user(state: &AppState, user_id: Uuid) -> ApiResult<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+
+    for url in avatars {
+        let Some(name) = url.rsplit('/').next() else {
+            continue;
+        };
+        if name.is_empty() || name.contains("..") || name.contains(['/', '\\']) {
+            tracing::warn!("refusing to delete a suspicious avatar path");
+            continue;
+        }
+        let file = std::path::PathBuf::from(&state.settings.uploads_dir)
+            .join("avatars")
+            .join(name);
+        match tokio::fs::remove_file(&file).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!(error = %err, "avatar file removal failed"),
+        }
+    }
     Ok(())
 }
 

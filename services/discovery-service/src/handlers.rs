@@ -748,6 +748,24 @@ pub async fn expire_now(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Internal: erase a person's discovery data (sessions, rotating tokens and
+/// encounter pairs). Idempotent.
+pub async fn internal_purge(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM discovery.encounter_sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM discovery.encounter_pairs WHERE user_a = $1 OR user_b = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

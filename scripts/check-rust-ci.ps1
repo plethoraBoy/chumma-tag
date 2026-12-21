@@ -1,7 +1,9 @@
 # Run the same checks as the GitHub Actions Rust CI workflow.
 # Usage: scripts/check-rust-ci.ps1
 # Exits non-zero on the first failing check.
-$ErrorActionPreference = 'Stop'
+# Native commands report failure through $LASTEXITCODE, not exceptions, so the
+# script does not set $ErrorActionPreference = 'Stop' (Cargo writes progress to
+# stderr, which Windows PowerShell would otherwise treat as terminating).
 Set-Location (Join-Path $PSScriptRoot '..')
 
 $checks = @(

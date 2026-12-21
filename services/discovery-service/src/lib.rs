@@ -51,6 +51,10 @@ pub fn router(state: AppState) -> Router {
     let internal_state = state.settings.internal_service_token.clone();
     let internal = Router::new()
         .route("/internal/pairs/{id}", get(handlers::internal_pair))
+        .route(
+            "/internal/users/{id}/data",
+            axum::routing::delete(handlers::internal_purge),
+        )
         .route_layer(middleware::from_fn_with_state(
             internal_state,
             require_internal,
