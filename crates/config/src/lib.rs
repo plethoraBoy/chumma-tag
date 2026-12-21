@@ -1,8 +1,9 @@
 //! Environment-driven configuration for every service.
 //!
 //! One [`Settings`] type is loaded from the process environment (and `.env` in
-//! development). Production safety rails live here: production environments
-//! refuse to boot with development authentication or placeholder secrets.
+//! development). Parsing is strict: an unknown `APP_ENV`, `AUTH_MODE` or
+//! `SMS_PROVIDER` value is a startup error, never a silent fallback, and a
+//! production process refuses to boot with development credentials.
 
 use std::env;
 
@@ -14,27 +15,66 @@ pub enum AppEnv {
 }
 
 impl AppEnv {
-    pub fn from_str(raw: &str) -> Self {
+    /// Strict parse. Unknown values are rejected instead of defaulting to
+    /// development, so a typo like `APP_ENV=prodction` cannot disable the
+    /// production safety rails.
+    pub fn parse(raw: &str) -> Result<Self, anyhow::Error> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "production" | "prod" => Self::Production,
-            "test" | "testing" => Self::Test,
-            _ => Self::Development,
+            "development" | "dev" => Ok(Self::Development),
+            "test" | "testing" => Ok(Self::Test),
+            "production" | "prod" => Ok(Self::Production),
+            other => anyhow::bail!(
+                "APP_ENV must be one of development, test, production (got {other:?})"
+            ),
         }
     }
+
     pub fn is_production(&self) -> bool {
         matches!(self, Self::Production)
     }
+
     pub fn is_development(&self) -> bool {
         matches!(self, Self::Development)
     }
 }
 
+/// How sign-in codes reach the user. Access tokens are always issued and
+/// verified by the identity service itself (one consistent token flow);
+/// this only selects OTP delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthMode {
-    /// Local OTP provider: codes are logged (and echoed in development only).
+    /// Development provider: the code is logged (and echoed in development).
     Local,
-    /// Supabase Auth: access tokens verified against the project's JWKS.
-    Supabase,
+    /// Real SMS delivery through the configured provider.
+    Sms,
+}
+
+impl AuthMode {
+    pub fn parse(raw: &str) -> Result<Self, anyhow::Error> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "local" => Ok(Self::Local),
+            "sms" => Ok(Self::Sms),
+            other => anyhow::bail!("AUTH_MODE must be one of local, sms (got {other:?})"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmsProvider {
+    /// Development provider: writes the message to the log.
+    Log,
+    /// Twilio Programmable Messaging (HTTP API).
+    Twilio,
+}
+
+impl SmsProvider {
+    pub fn parse(raw: &str) -> Result<Self, anyhow::Error> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "log" => Ok(Self::Log),
+            "twilio" => Ok(Self::Twilio),
+            other => anyhow::bail!("SMS_PROVIDER must be one of log, twilio (got {other:?})"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,11 +91,14 @@ pub struct Settings {
     pub access_token_ttl_minutes: i64,
     pub refresh_token_ttl_days: i64,
     pub dev_otp_code: Option<String>,
+    /// Pepper mixed into stored OTP hashes. Must be independent from the JWT
+    /// secret in production.
+    pub otp_pepper: String,
     pub internal_service_token: String,
-    pub supabase_url: Option<String>,
-    pub supabase_jwt_secret: Option<String>,
-    pub supabase_service_role_key: Option<String>,
-    pub supabase_storage_bucket: Option<String>,
+    pub sms_provider: SmsProvider,
+    pub twilio_account_sid: Option<String>,
+    pub twilio_auth_token: Option<String>,
+    pub twilio_from_number: Option<String>,
     pub fcm_mode: String,
     pub fcm_credentials_path: Option<String>,
     pub uploads_dir: String,
@@ -64,7 +107,14 @@ pub struct Settings {
     pub encounter_tag_ttl_minutes: i64,
     pub admin_bootstrap_email: String,
     pub admin_bootstrap_password: String,
+    pub admin_bootstrap_mfa_secret: Option<String>,
 }
+
+pub const DEV_JWT_SECRET: &str = "dev-only-jwt-secret-change-me-0123456789abcdef";
+pub const DEV_INTERNAL_TOKEN: &str = "dev-internal-token-change-me";
+pub const DEV_ADMIN_PASSWORD: &str = "ChangeMe-Admin-1!";
+pub const DEV_ADMIN_MFA_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+pub const DEV_DATABASE_PASSWORD: &str = "chummatag_dev_password";
 
 fn var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -93,6 +143,22 @@ fn var_bool(name: &str, default: bool) -> bool {
     }
 }
 
+/// A value that looks like a development placeholder rather than a real
+/// independently generated secret.
+fn looks_placeholder(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("change-me")
+        || lower.contains("changeme")
+        || lower.contains("dev-only")
+        || lower.contains("dev-internal")
+        || lower.contains("placeholder")
+        || lower.contains("example")
+        || value == DEV_JWT_SECRET
+        || value == DEV_INTERNAL_TOKEN
+        || value == DEV_ADMIN_PASSWORD
+        || value == DEV_ADMIN_MFA_SECRET
+}
+
 impl Settings {
     /// Load `.env` (if present) then read configuration from the environment.
     pub fn load() -> Result<Self, anyhow::Error> {
@@ -104,10 +170,7 @@ impl Settings {
     /// `{SERVICE}_DATABASE_URL` (e.g. `CHAT_DATABASE_URL`) when set, else the
     /// shared `DATABASE_URL`. Migrations always use the shared owner URL.
     pub fn database_url_for(&self, service: &str) -> String {
-        let key = format!(
-            "{}_DATABASE_URL",
-            service.to_uppercase().replace('-', "_")
-        );
+        let key = format!("{}_DATABASE_URL", service.to_uppercase().replace('-', "_"));
         std::env::var(&key)
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -115,17 +178,15 @@ impl Settings {
     }
 
     pub fn from_env() -> Result<Self, anyhow::Error> {
-        let app_env = AppEnv::from_str(&var_or("APP_ENV", "development"));
+        let app_env = AppEnv::parse(&var_or("APP_ENV", "development"))?;
         let database_url = var("DATABASE_URL")
             .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is required (see .env.example)"))?;
-        let auth_mode = match var_or("AUTH_MODE", "local").to_ascii_lowercase().as_str() {
-            "supabase" => AuthMode::Supabase,
-            _ => AuthMode::Local,
-        };
-        let jwt_secret = var_or(
-            "JWT_SECRET",
-            "dev-only-jwt-secret-change-me-0123456789abcdef",
-        );
+        let auth_mode = AuthMode::parse(&var_or("AUTH_MODE", "local"))?;
+        let sms_provider = SmsProvider::parse(&var_or("SMS_PROVIDER", "log"))?;
+        let jwt_secret = var_or("JWT_SECRET", DEV_JWT_SECRET);
+        // Development may reuse the JWT secret as the OTP pepper; production
+        // must supply an independent value (enforced in `validate`).
+        let otp_pepper = var("OTP_PEPPER").unwrap_or_else(|| jwt_secret.clone());
 
         let settings = Self {
             log_level: var_or("LOG_LEVEL", "info"),
@@ -136,14 +197,12 @@ impl Settings {
             access_token_ttl_minutes: var_i64("ACCESS_TOKEN_TTL_MINUTES", 15)?,
             refresh_token_ttl_days: var_i64("REFRESH_TOKEN_TTL_DAYS", 30)?,
             dev_otp_code: var("DEV_OTP_CODE"),
-            internal_service_token: var_or(
-                "INTERNAL_SERVICE_TOKEN",
-                "dev-internal-token-change-me",
-            ),
-            supabase_url: var("SUPABASE_URL"),
-            supabase_jwt_secret: var("SUPABASE_JWT_SECRET"),
-            supabase_service_role_key: var("SUPABASE_SERVICE_ROLE_KEY"),
-            supabase_storage_bucket: var("SUPABASE_STORAGE_BUCKET"),
+            otp_pepper,
+            internal_service_token: var_or("INTERNAL_SERVICE_TOKEN", DEV_INTERNAL_TOKEN),
+            sms_provider,
+            twilio_account_sid: var("TWILIO_ACCOUNT_SID"),
+            twilio_auth_token: var("TWILIO_AUTH_TOKEN"),
+            twilio_from_number: var("TWILIO_FROM_NUMBER"),
             fcm_mode: var_or("FCM_MODE", "log"),
             fcm_credentials_path: var("FCM_CREDENTIALS_PATH"),
             uploads_dir: var_or("UPLOADS_DIR", "./data/uploads"),
@@ -151,7 +210,8 @@ impl Settings {
             encounter_pair_ttl_minutes: var_i64("ENCOUNTER_PAIR_TTL_MINUTES", 10)?,
             encounter_tag_ttl_minutes: var_i64("ENCOUNTER_TAG_TTL_MINUTES", 30)?,
             admin_bootstrap_email: var_or("ADMIN_BOOTSTRAP_EMAIL", "admin@chummatag.local"),
-            admin_bootstrap_password: var_or("ADMIN_BOOTSTRAP_PASSWORD", "ChangeMe-Admin-1!"),
+            admin_bootstrap_password: var_or("ADMIN_BOOTSTRAP_PASSWORD", DEV_ADMIN_PASSWORD),
+            admin_bootstrap_mfa_secret: var("ADMIN_BOOTSTRAP_MFA_SECRET"),
             app_env,
             database_url,
             auth_mode,
@@ -164,25 +224,89 @@ impl Settings {
     /// Production safety rails. A misconfigured production process must fail
     /// loudly at startup rather than silently run with development auth.
     pub fn validate(&self) -> Result<(), anyhow::Error> {
+        if self.access_token_ttl_minutes <= 0 || self.refresh_token_ttl_days <= 0 {
+            anyhow::bail!("token lifetimes must be positive");
+        }
+        if !(self.database_url.starts_with("postgres://")
+            || self.database_url.starts_with("postgresql://"))
+        {
+            anyhow::bail!("DATABASE_URL must be a postgres:// or postgresql:// URL");
+        }
+        if self.database_max_connections == 0 {
+            anyhow::bail!("DATABASE_MAX_CONNECTIONS must be at least 1");
+        }
         if !self.app_env.is_production() {
             return Ok(());
         }
-        if self.auth_mode == AuthMode::Local {
+
+        if self.auth_mode != AuthMode::Sms {
             anyhow::bail!(
-                "refusing to start: APP_ENV=production with AUTH_MODE=local. \
-                 Configure Supabase authentication (AUTH_MODE=supabase)."
+                "refusing to start: APP_ENV=production requires AUTH_MODE=sms \
+                 (development OTP delivery is never allowed in production)"
             );
         }
-        if self.supabase_url.is_none() {
-            anyhow::bail!("refusing to start: SUPABASE_URL is required in production");
-        }
-        if self.jwt_secret.contains("dev-only") || self.internal_service_token.contains("dev-") {
+        if self.sms_provider == SmsProvider::Log {
             anyhow::bail!(
-                "refusing to start: development placeholder secrets detected in production"
+                "refusing to start: SMS_PROVIDER=log only logs codes; \
+                 configure a real provider (e.g. twilio) in production"
+            );
+        }
+        if self.sms_provider == SmsProvider::Twilio
+            && (self.twilio_account_sid.is_none()
+                || self.twilio_auth_token.is_none()
+                || self.twilio_from_number.is_none())
+        {
+            anyhow::bail!(
+                "refusing to start: SMS_PROVIDER=twilio requires TWILIO_ACCOUNT_SID, \
+                 TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER"
+            );
+        }
+        if self.jwt_secret.len() < 32 || looks_placeholder(&self.jwt_secret) {
+            anyhow::bail!(
+                "refusing to start: JWT_SECRET must be a strong, independently generated \
+                 secret of at least 32 characters (no development default)"
+            );
+        }
+        if self.otp_pepper.len() < 32
+            || looks_placeholder(&self.otp_pepper)
+            || self.otp_pepper == self.jwt_secret
+        {
+            anyhow::bail!(
+                "refusing to start: OTP_PEPPER must be a strong secret of at least 32 \
+                 characters, independent from JWT_SECRET"
+            );
+        }
+        if self.internal_service_token.len() < 32 || looks_placeholder(&self.internal_service_token)
+        {
+            anyhow::bail!(
+                "refusing to start: INTERNAL_SERVICE_TOKEN must be a strong, \
+                 independently generated secret of at least 32 characters"
             );
         }
         if self.dev_otp_code.is_some() {
             anyhow::bail!("refusing to start: DEV_OTP_CODE must not be set in production");
+        }
+        if self.seed_dev_data {
+            anyhow::bail!("refusing to start: SEED_DEV_DATA must be false in production");
+        }
+        if self.admin_bootstrap_password.len() < 12
+            || looks_placeholder(&self.admin_bootstrap_password)
+        {
+            anyhow::bail!(
+                "refusing to start: ADMIN_BOOTSTRAP_PASSWORD must be a strong password \
+                 (at least 12 characters, not the development default)"
+            );
+        }
+        if self.admin_bootstrap_mfa_secret.as_deref() == Some(DEV_ADMIN_MFA_SECRET) {
+            anyhow::bail!(
+                "refusing to start: ADMIN_BOOTSTRAP_MFA_SECRET must not be the \
+                 development MFA seed"
+            );
+        }
+        if self.database_url.contains(DEV_DATABASE_PASSWORD) {
+            anyhow::bail!(
+                "refusing to start: DATABASE_URL contains the development database password"
+            );
         }
         Ok(())
     }
@@ -197,109 +321,120 @@ impl Settings {
 mod tests {
     use super::*;
 
-    #[test]
-    fn production_rejects_local_auth() {
-        let s = Settings {
-            app_env: AppEnv::Production,
+    fn base(app_env: AppEnv) -> Settings {
+        Settings {
+            app_env,
             log_level: "info".into(),
-            database_url: "postgres://x".into(),
+            database_url: "postgres://owner@localhost/chummatag".into(),
             database_max_connections: 5,
             seed_dev_data: false,
-            auth_mode: AuthMode::Local,
-            jwt_secret: "production-secret-value-123".into(),
+            auth_mode: AuthMode::Sms,
+            jwt_secret: "a-strong-independent-jwt-secret-0123456789".into(),
             jwt_issuer: "i".into(),
             jwt_audience: "a".into(),
             access_token_ttl_minutes: 15,
             refresh_token_ttl_days: 30,
             dev_otp_code: None,
-            internal_service_token: "production-internal-token".into(),
-            supabase_url: Some("https://x.supabase.co".into()),
-            supabase_jwt_secret: None,
-            supabase_service_role_key: None,
-            supabase_storage_bucket: None,
+            otp_pepper: "another-strong-independent-pepper-987654321".into(),
+            internal_service_token: "a-strong-internal-service-token-abcdef".into(),
+            sms_provider: SmsProvider::Twilio,
+            twilio_account_sid: Some("AC123".into()),
+            twilio_auth_token: Some("token".into()),
+            twilio_from_number: Some("+15550001111".into()),
             fcm_mode: "log".into(),
             fcm_credentials_path: None,
             uploads_dir: "./data/uploads".into(),
             encounter_token_ttl_seconds: 120,
             encounter_pair_ttl_minutes: 10,
             encounter_tag_ttl_minutes: 30,
-            admin_bootstrap_email: "a@b.c".into(),
-            admin_bootstrap_password: "x".into(),
-        };
-        assert!(s.validate().is_err());
+            admin_bootstrap_email: "admin@example.com".into(),
+            admin_bootstrap_password: "a-strong-admin-password".into(),
+            admin_bootstrap_mfa_secret: None,
+        }
+    }
 
-        let mut ok = s.clone();
-        ok.auth_mode = AuthMode::Supabase;
-        assert!(ok.validate().is_ok());
+    #[test]
+    fn app_env_rejects_unknown_values() {
+        assert!(AppEnv::parse("prodction").is_err());
+        assert!(AppEnv::parse("").is_err());
+        assert_eq!(AppEnv::parse("prod").unwrap(), AppEnv::Production);
+        assert_eq!(AppEnv::parse("Development").unwrap(), AppEnv::Development);
+    }
+
+    #[test]
+    fn auth_and_sms_modes_reject_unknown_values() {
+        assert!(AuthMode::parse("supabse").is_err());
+        assert!(SmsProvider::parse("twilo").is_err());
+        assert_eq!(AuthMode::parse("sms").unwrap(), AuthMode::Sms);
+        assert_eq!(SmsProvider::parse("twilio").unwrap(), SmsProvider::Twilio);
+    }
+
+    #[test]
+    fn production_rejects_development_auth() {
+        let mut s = base(AppEnv::Production);
+        s.auth_mode = AuthMode::Local;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn production_rejects_log_sms_provider() {
+        let mut s = base(AppEnv::Production);
+        s.sms_provider = SmsProvider::Log;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn production_rejects_weak_or_reused_secrets() {
+        for mutate in [
+            (|s: &mut Settings| s.jwt_secret = DEV_JWT_SECRET.into()) as fn(&mut Settings),
+            |s: &mut Settings| s.jwt_secret = "short".into(),
+            |s: &mut Settings| s.otp_pepper = s.jwt_secret.clone(),
+            |s: &mut Settings| s.internal_service_token = DEV_INTERNAL_TOKEN.into(),
+            |s: &mut Settings| s.admin_bootstrap_password = DEV_ADMIN_PASSWORD.into(),
+            |s: &mut Settings| s.dev_otp_code = Some("123456".into()),
+            |s: &mut Settings| s.seed_dev_data = true,
+            |s: &mut Settings| {
+                s.database_url = format!("postgres://u:{}@db/x", DEV_DATABASE_PASSWORD)
+            },
+        ] {
+            let mut s = base(AppEnv::Production);
+            mutate(&mut s);
+            assert!(s.validate().is_err(), "expected rejection for {s:?}");
+        }
+    }
+
+    #[test]
+    fn production_accepts_a_complete_configuration() {
+        assert!(base(AppEnv::Production).validate().is_ok());
     }
 
     #[test]
     fn development_accepts_defaults() {
-        let s = Settings {
-            app_env: AppEnv::Development,
-            log_level: "info".into(),
-            database_url: "postgres://x".into(),
-            database_max_connections: 5,
-            seed_dev_data: true,
-            auth_mode: AuthMode::Local,
-            jwt_secret: "dev-only".into(),
-            jwt_issuer: "i".into(),
-            jwt_audience: "a".into(),
-            access_token_ttl_minutes: 15,
-            refresh_token_ttl_days: 30,
-            dev_otp_code: Some("246810".into()),
-            internal_service_token: "dev-internal".into(),
-            supabase_url: None,
-            supabase_jwt_secret: None,
-            supabase_service_role_key: None,
-            supabase_storage_bucket: None,
-            fcm_mode: "log".into(),
-            fcm_credentials_path: None,
-            uploads_dir: "./data/uploads".into(),
-            encounter_token_ttl_seconds: 120,
-            encounter_pair_ttl_minutes: 10,
-            encounter_tag_ttl_minutes: 30,
-            admin_bootstrap_email: "a@b.c".into(),
-            admin_bootstrap_password: "x".into(),
-        };
+        let mut s = base(AppEnv::Development);
+        s.auth_mode = AuthMode::Local;
+        s.sms_provider = SmsProvider::Log;
+        s.jwt_secret = DEV_JWT_SECRET.into();
+        s.otp_pepper = DEV_JWT_SECRET.into();
+        s.internal_service_token = DEV_INTERNAL_TOKEN.into();
+        s.dev_otp_code = Some("246810".into());
+        s.admin_bootstrap_password = DEV_ADMIN_PASSWORD.into();
+        s.seed_dev_data = true;
         assert!(s.validate().is_ok());
     }
 
     #[test]
+    fn database_url_scheme_is_validated() {
+        let mut s = base(AppEnv::Development);
+        s.database_url = "mysql://nope".into();
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
     fn service_database_url_prefers_the_service_variable() {
-        let s = Settings {
-            app_env: AppEnv::Development,
-            log_level: "info".into(),
-            database_url: "postgres://owner".into(),
-            database_max_connections: 5,
-            seed_dev_data: true,
-            auth_mode: AuthMode::Local,
-            jwt_secret: "dev-only".into(),
-            jwt_issuer: "i".into(),
-            jwt_audience: "a".into(),
-            access_token_ttl_minutes: 15,
-            refresh_token_ttl_days: 30,
-            dev_otp_code: None,
-            internal_service_token: "dev".into(),
-            supabase_url: None,
-            supabase_jwt_secret: None,
-            supabase_service_role_key: None,
-            supabase_storage_bucket: None,
-            fcm_mode: "log".into(),
-            fcm_credentials_path: None,
-            uploads_dir: "./data/uploads".into(),
-            encounter_token_ttl_seconds: 120,
-            encounter_pair_ttl_minutes: 10,
-            encounter_tag_ttl_minutes: 30,
-            admin_bootstrap_email: "a@b.c".into(),
-            admin_bootstrap_password: "x".into(),
-        };
+        let s = base(AppEnv::Development);
         let key = "CHUMMATAG_TEST_SERVICE_DATABASE_URL";
         std::env::remove_var(key);
-        assert_eq!(
-            s.database_url_for("chummatag-test-service"),
-            "postgres://owner"
-        );
+        assert_eq!(s.database_url_for("chummatag-test-service"), s.database_url);
         std::env::set_var(key, "postgres://service");
         assert_eq!(
             s.database_url_for("chummatag-test-service"),

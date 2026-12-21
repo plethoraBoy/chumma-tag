@@ -157,10 +157,6 @@ async fn notify(
     Ok(())
 }
 
-fn attachment_url(path: &str) -> String {
-    path.to_string()
-}
-
 async fn peer_summary(state: &AppState, user_id: Uuid) -> ApiResult<PeerSummary> {
     let profiles = state
         .profiles
@@ -248,7 +244,7 @@ pub async fn list_conversations(
         };
         conversations.push(summary_for(&state, &conversation, user.user_id).await?);
     }
-    conversations.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
     Ok(Json(ConversationListResponse { conversations }))
 }
 
@@ -342,11 +338,13 @@ pub async fn envelopes_for_user(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(recipient_device_id, ciphertext, message_type)| MessageEnvelope {
-            recipient_device_id,
-            ciphertext,
-            message_type,
-        })
+        .map(
+            |(recipient_device_id, ciphertext, message_type)| MessageEnvelope {
+                recipient_device_id,
+                ciphertext,
+                message_type,
+            },
+        )
         .collect())
 }
 
@@ -583,9 +581,7 @@ async fn store_envelopes(
     }
     for (_, owner) in &owners {
         if *owner != conversation.user_a && *owner != conversation.user_b {
-            return Err(ApiError::forbidden(
-                "an envelope targets a non-participant",
-            ));
+            return Err(ApiError::forbidden("an envelope targets a non-participant"));
         }
     }
     for envelope in envelopes {

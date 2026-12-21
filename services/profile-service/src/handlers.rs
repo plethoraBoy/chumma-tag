@@ -24,6 +24,39 @@ const MAX_INTERESTS: usize = 10;
 const MAX_LANGUAGES: usize = 6;
 const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 
+/// Raw row from `profiles.profiles`.
+type ProfileRow = (
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    String,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+/// Raw row from `profiles.user_preferences`.
+type PreferencesRow = (
+    Uuid,
+    Vec<String>,
+    i32,
+    i32,
+    bool,
+    Vec<String>,
+    DateTime<Utc>,
+);
+
+/// A quest joined with this user's completion state.
+type QuestProgressRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    i32,
+    i32,
+    Option<DateTime<Utc>>,
+);
+
 fn validate_display_name(raw: &str) -> Result<String, ApiError> {
     let name = raw.trim();
     if name.is_empty() || name.chars().count() > 40 {
@@ -95,15 +128,7 @@ fn validate_languages(list: &[String]) -> Result<Vec<String>, ApiError> {
 }
 
 async fn load_profile(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<Option<Profile>> {
-    let row: Option<(
-        Uuid,
-        String,
-        String,
-        Option<String>,
-        String,
-        DateTime<Utc>,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let row: Option<ProfileRow> = sqlx::query_as(
         "SELECT user_id, display_name, bio, avatar_url, visibility, created_at, updated_at
              FROM profiles.profiles WHERE user_id = $1",
     )
@@ -140,15 +165,7 @@ async fn load_profile(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<Option<Pr
 }
 
 async fn load_preferences(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<Option<Preferences>> {
-    let row: Option<(
-        Uuid,
-        Vec<String>,
-        i32,
-        i32,
-        bool,
-        Vec<String>,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let row: Option<PreferencesRow> = sqlx::query_as(
         "SELECT user_id, looking_for, age_min, age_max, discoverable, languages, updated_at
              FROM profiles.user_preferences WHERE user_id = $1",
     )
@@ -443,15 +460,7 @@ pub async fn social_summary(
         })
         .collect();
 
-    let rows: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        i32,
-        i32,
-        Option<DateTime<Utc>>,
-    )> = sqlx::query_as(
+    let rows: Vec<QuestProgressRow> = sqlx::query_as(
         "SELECT q.id, q.name, q.description, q.reward_badge, q.target,
                     COALESCE(qc.progress, 0), qc.completed_at
              FROM profiles.quests q

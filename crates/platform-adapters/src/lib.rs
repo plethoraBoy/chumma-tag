@@ -12,11 +12,13 @@ use chummatag_contracts::{
 };
 
 pub mod http;
+pub mod sms;
 
 pub use http::{
     HttpChatOpener, HttpDiscoveryLookup, HttpMatchCloser, HttpNotifier, HttpProfileLookup,
     HttpSocialEvents,
 };
+pub use sms::{LogSms, SmsSender, TwilioSms};
 
 /// Read a user's profile through the profile service's internal API.
 #[async_trait]

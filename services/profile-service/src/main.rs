@@ -1,7 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
 use chummatag_authentication::TokenService;
 use chummatag_config::Settings;
 use chummatag_profile::{router, AppState};

@@ -19,6 +19,16 @@ use crate::AppState;
 
 pub const NOTIFY_KINDS: &[&str] = &["match", "message", "safety", "social"];
 
+/// Raw row from `notifications.notifications` for the inbox list.
+type NotificationRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
+);
+
 fn preference_column(kind: &str) -> Option<&'static str> {
     match kind {
         "match" => Some("matches"),
@@ -37,14 +47,7 @@ pub async fn list(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> ApiResult<Json<NotificationListResponse>> {
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        String,
-        Option<DateTime<Utc>>,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let rows: Vec<NotificationRow> = sqlx::query_as(
         "SELECT id, kind, title, body, read_at, created_at
              FROM notifications.notifications
              WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",

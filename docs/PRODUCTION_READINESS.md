@@ -1,0 +1,91 @@
+# Production Readiness Tracker
+
+Working checklist for the security / one-to-one / production-readiness
+implementation. Status values: **Discovered → Investigated → Implemented →
+Tested → Verified**. Nothing is marked Verified until an automated test
+covers it and passes against real PostgreSQL where database behaviour matters.
+
+This document is maintained during the implementation. It is not an audit.
+
+## Product invariant
+
+ChummaTag is one-to-one only: exactly two human participants per match and
+per conversation; a person may have many approved devices but devices are
+never counted as participants. No group chat, group matching, rooms or feeds.
+
+## P0 - production-blocking security
+
+| Item | Where | Status |
+|---|---|---|
+| OTP consumption is atomic, single-use, transaction-scoped | `services/identity-service/src/handlers.rs` | Tested (`otp_cannot_be_verified_twice_concurrently`) |
+| OTP attempt limit enforced atomically under concurrency | identity handlers + `migrations/identity` | Tested (`otp_attempt_limit_is_enforced_atomically`) |
+| Real SMS OTP delivery adapter (provider-backed) | `crates/platform-adapters/src/sms.rs` | Implemented (Twilio; credentials required to exercise) |
+| OTP never returned/logged in production | identity handlers | Implemented (dev-gated; production validates provider) |
+| OTP hashed with dedicated pepper, expiry, max attempts | identity + config | Tested |
+| Phone + IP rate limits on OTP request/verify | identity handlers | Implemented (phone limits tested; gateway must set `x-client-ip`) |
+| No phone-number enumeration differences | identity handlers | Investigated (same limits regardless of account existence) |
+| One consistent token flow (no HS256/Supabase split-brain) | `crates/authentication`, `docs/AUTH.md` | Tested (jwt round-trip/rejection tests) |
+| JWT validation pins algorithm, issuer, audience, expiry | `crates/authentication/src/jwt.rs` | Tested |
+| Session revocation checked per request | `crates/authentication/src/extract.rs` | Tested (existing auth_flow) |
+| Refresh rotation is transactional + atomic, replay revokes session | identity handlers | Tested (`full_auth_flow...`, `concurrent_refresh...`) |
+| Revocation / reuse audit events persist | identity `auth_events` | Tested (asserted via session revocation behaviour) |
+| Unknown APP_ENV / AUTH_MODE rejected (fail closed) | `crates/config` | Tested |
+| Production rejects weak/default secrets, dev MFA seeds, dev OTP | `crates/config`, admin bootstrap | Tested |
+| Admin TOTP replay prevention + login throttling + audit | `services/admin-service` | Implemented (replay atomic; per-IP throttle) |
+| Admin MFA recovery procedure | `services/admin-service` | Discovered |
+
+## P1 - one-to-one enforcement, safety, E2EE, chat/media, deletion, infra
+
+| Item | Where | Status |
+|---|---|---|
+| Conversation has exactly two participants (DB-enforced) | `migrations/messaging`, chat handlers | Discovered |
+| Conversation creation validates match, consent, block, status | chat `internal_create_conversation` | Discovered |
+| Mutual Tag only; skip/expired/blocked/suspended cannot match | matching handlers | Discovered |
+| Duplicate concurrent matches impossible | matching + DB uniques | Discovered |
+| Unmatch closes conversation | matching handlers | Discovered |
+| Discovery filters blocks, status, mutual age range | discovery handlers | Partially implemented |
+| Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | Discovered |
+| Consent-based evidence submission with audit | trust-safety + admin | Discovered |
+| Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Discovered |
+| Moderation restrictions enforced in request paths | matching/chat | Discovered |
+| E2EE lifecycle, device approval/revocation verified | chat e2ee | Review docs; regression tests |
+| Transparency key pinned in client; checkpoint verified | Rune + chat | Discovered |
+| Chat/media authorization, limits, quotas, MIME checks | chat handlers | Partially fixed per CRYPTO_REVIEW |
+| Durable account deletion orchestration with per-service acks, retries and status | identity `deletion_jobs`/`deletion_tasks` + worker | Tested (`account_deletion_is_durable_and_revokes_access`) |
+| Per-service erasure completeness (discovery encounters, profile avatar files, chat identifiers/media, matching matches, trust-safety evidence) | service purge handlers | Discovered |
+| Data retention policy | docs + code | Discovered |
+| Gateway rate limits, body limits, timeouts, trusted proxy | api-gateway | Discovered |
+| Scoped internal service credentials | authentication/internal | Discovered |
+| Least-privilege DB roles used consistently | infra + compose | Partially implemented |
+| Container hardening (non-root, pinned images, caps) | Dockerfile, compose | Discovered |
+| Operational monitoring without secret/content logging | observability + services | Discovered |
+| UTF-8 BOM in migration 0011 removed; all migrations clean | `migrations/` | Implemented (byte-level scan clean; fresh-DB run pending) |
+| CI: fmt, clippy, check, tests, Rune compile/tests, DB migration tests | `.github/workflows` | Discovered |
+
+## P2 - mobile, admin console, trusted contact, notifications, UI/UX
+
+| Item | Where | Status |
+|---|---|---|
+| Rune module split without behaviour change | `apps/mobile/rune/src` | Discovered |
+| Discover/Matches/Chats/Security Centre/Safety/Profile screens real | Rune | Discovered |
+| Trusted contact + safety check-in persist server-side | contract + Rune + service | Discovered |
+| Real FCM push delivery with outbox/retries | notification service | Discovered |
+| Admin console sections with real data, RBAC, search/pagination | admin service | Discovered |
+| Premium UI polish, accessible states, reduced motion | Rune ui/screens | Discovered |
+
+## P3 - additional one-to-one features
+
+Deferred until the P0/P1 work is stable: verified badges, QR verification,
+voice notes/calls, disappearing messages, attachment expiry, icebreakers,
+interest suggestions, better recovery, device migration.
+
+## Verification commands
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
+cargo check --workspace --all-targets
+cargo test --workspace --all-targets
+cargo check --manifest-path apps/mobile/rune/Cargo.toml --all-targets --locked
+cargo test  --manifest-path apps/mobile/rune/Cargo.toml
+```

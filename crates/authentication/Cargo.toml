@@ -22,7 +22,6 @@ sha1 = "0.10"
 hmac.workspace = true
 rand.workspace = true
 hex.workspace = true
-reqwest.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

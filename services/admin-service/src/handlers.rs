@@ -9,6 +9,7 @@ use axum::response::{Html as AxumHtml, IntoResponse, Redirect, Response};
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::Digest;
 use uuid::Uuid;
 
 use chummatag_authentication::{totp, verify_password};
@@ -22,6 +23,18 @@ use crate::backend::AccountStatus;
 use crate::html::{self, badge, escape};
 use crate::session::{self, AdminUser};
 use crate::AppState;
+
+/// Raw row from `platform.audit_logs`.
+type AuditLogRow = (
+    String,
+    String,
+    Option<String>,
+    serde_json::Value,
+    DateTime<Utc>,
+);
+
+/// Raw row from `platform.admin_accounts`.
+type AdminAccountRow = (String, String, String, String, Option<DateTime<Utc>>);
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -151,8 +164,12 @@ pub async fn login_page() -> AxumHtml<String> {
     html::login_page(None)
 }
 
-pub async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
-    match login_inner(&state, form).await {
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    match login_inner(&state, form, &headers).await {
         Ok(cookie) => {
             let mut response = Redirect::to("/admin").into_response();
             if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -166,12 +183,65 @@ pub async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -
     }
 }
 
-async fn login_inner(state: &AppState, form: LoginForm) -> Result<String, String> {
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-client-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .map(str::to_string)
+}
+
+async fn record_login_attempt(
+    pool: &sqlx::PgPool,
+    ip: Option<&str>,
+    email_hash: &str,
+    succeeded: bool,
+) {
+    let Some(ip) = ip else { return };
+    let _ = sqlx::query(
+        "INSERT INTO platform.admin_login_attempts (id, client_ip, email_hash, succeeded)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ip)
+    .bind(email_hash)
+    .bind(succeeded)
+    .execute(pool)
+    .await;
+}
+
+async fn login_inner(
+    state: &AppState,
+    form: LoginForm,
+    headers: &HeaderMap,
+) -> Result<String, String> {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let email = form.email.trim().to_ascii_lowercase();
+    // Only a non-reversible hash of the attempted address is stored.
+    let email_hash = hex::encode(sha2::Sha256::digest(email.as_bytes()));
+    let ip = client_ip(headers);
+
+    // Per-address throttle across accounts: the per-account lockout below does
+    // not stop credential stuffing spread over many accounts.
+    if let Some(ip) = &ip {
+        let failures: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM platform.admin_login_attempts
+             WHERE client_ip = $1 AND succeeded = FALSE
+               AND created_at > now() - interval '15 minutes'",
+        )
+        .bind(ip)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+        if failures >= 20 {
+            return Err("Too many failed attempts. Try again in a few minutes.".into());
+        }
+    }
+
     let row: Option<(Uuid, String, String, Option<DateTime<Utc>>)> = sqlx::query_as(
         "SELECT id, password_hash, mfa_secret, locked_until
          FROM platform.admin_accounts WHERE email = $1 AND status = 'active'",
@@ -184,17 +254,19 @@ async fn login_inner(state: &AppState, form: LoginForm) -> Result<String, String
         "Something went wrong.".to_string()
     })?;
     let Some((admin_id, password_hash, mfa_secret, locked_until)) = row else {
+        record_login_attempt(&state.pool, ip.as_deref(), &email_hash, false).await;
         return Err("Invalid email, password or code.".into());
     };
     if locked_until
         .map(|until| until > Utc::now())
         .unwrap_or(false)
     {
+        record_login_attempt(&state.pool, ip.as_deref(), &email_hash, false).await;
         return Err("Too many failed attempts. Try again in a few minutes.".into());
     }
     let password_ok = verify_password(&form.password, &password_hash);
-    let mfa_ok = totp::verify(&mfa_secret, form.mfa_code.trim(), now_secs);
-    if !(password_ok && mfa_ok) {
+    let mfa_step = totp::verify_step(&mfa_secret, form.mfa_code.trim(), now_secs);
+    if !(password_ok && mfa_step.is_some()) {
         let _ = sqlx::query(
             "UPDATE platform.admin_accounts
              SET failed_attempts = failed_attempts + 1,
@@ -205,17 +277,53 @@ async fn login_inner(state: &AppState, form: LoginForm) -> Result<String, String
         .bind(admin_id)
         .execute(&state.pool)
         .await;
-        tracing::warn!(%email, password_ok, mfa_ok, "failed admin login");
+        record_login_attempt(&state.pool, ip.as_deref(), &email_hash, false).await;
+        let _ = audit(
+            &state.pool,
+            admin_id,
+            &email,
+            "admin.login_failed",
+            None,
+            json!({ "password_ok": password_ok, "mfa_ok": mfa_step.is_some() }),
+        )
+        .await;
+        tracing::warn!(
+            password_ok,
+            mfa_ok = mfa_step.is_some(),
+            "failed admin login"
+        );
         return Err("Invalid email, password or code.".into());
     }
-    sqlx::query(
+
+    // A TOTP code is single-use: the matched step must be strictly newer than
+    // the last one consumed. The conditional update makes replay-proofing
+    // atomic under concurrent logins.
+    let step = mfa_step.expect("checked above");
+    let updated = sqlx::query(
         "UPDATE platform.admin_accounts
-         SET failed_attempts = 0, locked_until = NULL, last_login_at = now() WHERE id = $1",
+         SET failed_attempts = 0, locked_until = NULL, last_login_at = now(),
+             mfa_last_used_step = $2
+         WHERE id = $1 AND (mfa_last_used_step IS NULL OR mfa_last_used_step < $2)",
     )
     .bind(admin_id)
+    .bind(step)
     .execute(&state.pool)
     .await
     .map_err(|_| "Something went wrong.".to_string())?;
+    if updated.rows_affected() == 0 {
+        record_login_attempt(&state.pool, ip.as_deref(), &email_hash, false).await;
+        let _ = audit(
+            &state.pool,
+            admin_id,
+            &email,
+            "admin.login_rejected",
+            None,
+            json!({ "reason": "totp_replay" }),
+        )
+        .await;
+        return Err("That authenticator code was already used. Wait for the next code.".into());
+    }
+    record_login_attempt(&state.pool, ip.as_deref(), &email_hash, true).await;
     let (_, cookie) = session::create_session(
         &state.pool,
         admin_id,
@@ -321,6 +429,12 @@ pub async fn dashboard(
             ));
         }
     }
+    let audit_card = format!(
+        r#"<div class="card"><div class="stat">{audit_count}</div><div class="muted">Audit entries</div></div>"#
+    );
+    let accounts_card = format!(
+        r#"<div class="card"><div class="stat">{accounts}</div><div class="muted">Admin accounts</div></div>"#
+    );
     let body = format!(
         r#"<h1>Dashboard</h1>{notices}
 <div class="grid">{}{}{}{}</div>
@@ -332,12 +446,8 @@ pub async fn dashboard(
 </div>"#,
         stat_card("Open reports", &reports),
         stat_card("Open appeals", &appeals),
-        format!(
-            r#"<div class="card"><div class="stat">{audit_count}</div><div class="muted">Audit entries</div></div>"#
-        ),
-        format!(
-            r#"<div class="card"><div class="stat">{accounts}</div><div class="muted">Admin accounts</div></div>"#
-        ),
+        audit_card,
+        accounts_card,
         email = escape(&admin.email),
         role = escape(admin.role.as_str()),
     );
@@ -408,6 +518,7 @@ fn report_row(admin: &AdminUser, report: &ModerationReport) -> String {
         } else {
             String::new()
         };
+    let status = format!("{} {}", badge(&report.status), badge(&report.severity));
     format!(
         r#"<tr>
 <td><a href="/admin/users/{target}">{target}</a><div class="muted">{id}</div></td>
@@ -420,7 +531,6 @@ fn report_row(admin: &AdminUser, report: &ModerationReport) -> String {
         id = report.id,
         category = escape(&report.category.replace('_', " ")),
         details = escape(report.details.as_deref().unwrap_or("")),
-        status = format!("{} {}", badge(&report.status), badge(&report.severity)),
         created = report.created_at.format("%Y-%m-%d %H:%M UTC"),
     )
 }
@@ -955,13 +1065,7 @@ pub async fn audit_log(
             "Your role cannot view the audit log.".into(),
         ));
     }
-    let rows: Vec<(
-        String,
-        String,
-        Option<String>,
-        serde_json::Value,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let rows: Vec<AuditLogRow> = sqlx::query_as(
         "SELECT actor_email, action, target, details, created_at
              FROM platform.audit_logs ORDER BY created_at DESC LIMIT 100",
     )
@@ -997,7 +1101,7 @@ pub async fn accounts(
             "Only super admins can manage admin accounts.".into(),
         ));
     }
-    let rows: Vec<(String, String, String, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let rows: Vec<AdminAccountRow> = sqlx::query_as(
         "SELECT email, display_name, role, status, last_login_at
          FROM platform.admin_accounts ORDER BY created_at",
     )

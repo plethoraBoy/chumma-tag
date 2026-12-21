@@ -137,27 +137,43 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Forward PostgreSQL notifications into the in-process broadcast channel.
-pub fn spawn_pg_listener(pool: PgPool, events: broadcast::Sender<ChatEnvelope>) {
+///
+/// The initial `LISTEN` is established before this returns, so a notification
+/// sent after the call cannot be missed by the bridge. The task reconnects on
+/// its own if the listener connection drops later.
+pub async fn spawn_pg_listener(
+    pool: PgPool,
+    events: broadcast::Sender<ChatEnvelope>,
+) -> anyhow::Result<()> {
+    let mut listener = PgListener::connect_with(&pool).await?;
+    listener.listen(NOTIFY_CHANNEL).await?;
+    tracing::info!("chat LISTEN/NOTIFY bridge connected");
     tokio::spawn(async move {
         loop {
-            match listen_once(&pool, &events).await {
-                Ok(()) => {}
-                Err(err) => {
-                    tracing::warn!(error = %err, "chat listener dropped; reconnecting");
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if let Err(err) = forward_notifications(&pool, &events, &mut listener).await {
+                tracing::warn!(error = %err, "chat listener dropped; reconnecting");
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                match PgListener::connect_with(&pool).await {
+                    Ok(mut fresh) => match fresh.listen(NOTIFY_CHANNEL).await {
+                        Ok(()) => {
+                            listener = fresh;
+                            tracing::info!("chat LISTEN/NOTIFY bridge reconnected");
+                        }
+                        Err(err) => tracing::warn!(error = %err, "chat listener reconnect failed"),
+                    },
+                    Err(err) => tracing::warn!(error = %err, "chat listener reconnect failed"),
                 }
             }
         }
     });
+    Ok(())
 }
 
-async fn listen_once(
+async fn forward_notifications(
     pool: &PgPool,
     events: &broadcast::Sender<ChatEnvelope>,
+    listener: &mut PgListener,
 ) -> anyhow::Result<()> {
-    let mut listener = PgListener::connect_with(pool).await?;
-    listener.listen(NOTIFY_CHANNEL).await?;
-    tracing::info!("chat LISTEN/NOTIFY bridge connected");
     loop {
         let notification = listener.recv().await?;
         let Ok(notify) = serde_json::from_str::<ChatNotify>(notification.payload()) else {
@@ -193,7 +209,7 @@ async fn build_envelopes(pool: &PgPool, notify: ChatNotify) -> anyhow::Result<Ve
                 envelopes.push(ChatEnvelope {
                     recipients: vec![recipient],
                     event: ChatServerEvent::Message {
-                        message: event_message,
+                        message: Box::new(event_message),
                     },
                 });
             }

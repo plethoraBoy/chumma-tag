@@ -24,6 +24,7 @@ async fn setup() -> Option<(TestDb, axum::Router)> {
         pool: db.pool.clone(),
         settings: Arc::new(settings),
         tokens,
+        sms: Arc::new(chummatag_platform_adapters::LogSms),
     };
     Some((db, router(state)))
 }
@@ -218,4 +219,255 @@ async fn otp_requests_are_rate_limited() {
     db.drop().await.unwrap();
 }
 
+async fn sign_in(app: &axum::Router, phone: &str) -> (String, String) {
+    let (_, body) = call(
+        app,
+        "POST",
+        "/v1/auth/otp/request",
+        None,
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    let code = body["dev_code"].as_str().unwrap().to_string();
+    let (status, body) = call(
+        app,
+        "POST",
+        "/v1/auth/otp/verify",
+        None,
+        Some(json!({ "phone": phone, "code": code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    (
+        body["tokens"]["access_token"].as_str().unwrap().to_string(),
+        body["tokens"]["refresh_token"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn otp_cannot_be_verified_twice_concurrently() {
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    let phone = "+15550195555";
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/v1/auth/otp/request",
+        None,
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    let code = body["dev_code"].as_str().unwrap().to_string();
+
+    let verify = || {
+        let app = app.clone();
+        let code = code.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/v1/auth/otp/verify",
+                None,
+                Some(json!({ "phone": phone, "code": code })),
+            )
+            .await
+            .0
+        }
+    };
+    let (first, second) = tokio::join!(verify(), verify());
+    let successes = [first, second]
+        .iter()
+        .filter(|status| **status == StatusCode::OK)
+        .count();
+    assert_eq!(
+        successes, 1,
+        "exactly one verification may consume the code"
+    );
+
+    // Replaying the consumed code later fails too.
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/auth/otp/verify",
+        None,
+        Some(json!({ "phone": phone, "code": code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn otp_attempt_limit_is_enforced_atomically() {
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    let phone = "+15550194444";
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/v1/auth/otp/request",
+        None,
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    let code = body["dev_code"].as_str().unwrap().to_string();
+
+    // Five wrong attempts exhaust the code (max_attempts = 5).
+    for _ in 0..5 {
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/v1/auth/otp/verify",
+            None,
+            Some(json!({ "phone": phone, "code": "000000" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/auth/otp/verify",
+        None,
+        Some(json!({ "phone": phone, "code": code })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the correct code cannot be used after the attempt limit"
+    );
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_refresh_succeeds_once_and_reuse_revokes_the_session() {
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    let (_access, refresh) = sign_in(&app, "+15550193333").await;
+
+    let rotate = || {
+        let app = app.clone();
+        let refresh = refresh.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/v1/auth/refresh",
+                None,
+                Some(json!({ "refresh_token": refresh })),
+            )
+            .await
+        }
+    };
+    let (first, second) = tokio::join!(rotate(), rotate());
+    let winners = [(first.0, &first.1), (second.0, &second.1)]
+        .iter()
+        .filter(|(status, _)| *status == StatusCode::OK)
+        .count();
+    assert_eq!(winners, 1, "only one concurrent refresh may rotate");
+
+    // The loser is a replay: the whole session is revoked, including the
+    // winner's fresh access token.
+    let winner_access = [first.1, second.1]
+        .iter()
+        .find_map(|body| body["access_token"].as_str().map(str::to_string))
+        .expect("one response has tokens");
+    let (status, _) = call(&app, "GET", "/v1/auth/me", Some(&winner_access), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "session must be revoked");
+    db.drop().await.unwrap();
+}
+
 use chrono::Datelike;
+
+#[tokio::test]
+async fn account_deletion_is_durable_and_revokes_access() {
+    // A stand-in for every service's internal purge endpoint.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let purge = axum::Router::new().route(
+        "/internal/users/{id}/data",
+        axum::routing::delete(|| async { axum::http::StatusCode::OK }),
+    );
+    tokio::spawn(async move { axum::serve(listener, purge).await.unwrap() });
+    let keys = [
+        "PROFILE_SERVICE_URL",
+        "MATCHING_SERVICE_URL",
+        "CHAT_SERVICE_URL",
+        "TRUST_SAFETY_SERVICE_URL",
+        "NOTIFICATION_SERVICE_URL",
+        "DISCOVERY_SERVICE_URL",
+    ];
+    for key in keys {
+        std::env::set_var(key, format!("http://{addr}"));
+    }
+
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    chummatag_observability::init("identity-test", "debug");
+    let (access, _refresh) = sign_in(&app, "+15550191111").await;
+    let (_, me) = call(&app, "GET", "/v1/auth/me", Some(&access), None).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        &app,
+        "DELETE",
+        "/v1/auth/account",
+        Some(&access),
+        Some(json!({ "confirmation": "DELETE" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "completed", "all purge endpoints acked");
+    let job_id = body["job_id"].as_str().unwrap().to_string();
+    let status_token = body["status_token"].as_str().unwrap().to_string();
+
+    // Access is gone immediately and cannot be restored.
+    let (status, _) = call(&app, "GET", "/v1/auth/me", Some(&access), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // The identity row is really gone, not just flagged.
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM identity.users WHERE id = $1::uuid")
+            .bind(&user_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+
+    // Status is queryable with the one-time token, and the job keeps no
+    // mapping to the deleted person.
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/auth/deletion/{job_id}"))
+        .header("x-deletion-token", &status_token)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["complete"], true);
+    let subject: Option<String> = sqlx::query_scalar(
+        "SELECT subject_id::text FROM identity.deletion_jobs WHERE id = $1::uuid",
+    )
+    .bind(&job_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(subject.is_none(), "no permanent person-to-job mapping");
+
+    for key in keys {
+        std::env::remove_var(key);
+    }
+    db.drop().await.unwrap();
+}

@@ -70,11 +70,12 @@ pub fn code_at(secret_base32: &str, unix_seconds: u64) -> Result<String, String>
     Ok(format!("{:06}", hotp(&key, counter)))
 }
 
-/// Verify a code allowing one step of clock skew either way.
-pub fn verify(secret_base32: &str, code: &str, unix_seconds: u64) -> bool {
+/// Verify a code allowing one step of clock skew either way, returning the
+/// matched time step so callers can reject replay of the same code.
+pub fn verify_step(secret_base32: &str, code: &str, unix_seconds: u64) -> Option<i64> {
     let code = code.trim();
     if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
-        return false;
+        return None;
     }
     for step in [-1i64, 0, 1] {
         let counter = (unix_seconds / 30) as i64 + step;
@@ -83,11 +84,15 @@ pub fn verify(secret_base32: &str, code: &str, unix_seconds: u64) -> bool {
         }
         if let Ok(expected) = code_at(secret_base32, (counter as u64) * 30) {
             if super::otp::constant_time_eq(expected.as_bytes(), code.as_bytes()) {
-                return true;
+                return Some(counter);
             }
         }
     }
-    false
+    None
+}
+
+pub fn verify(secret_base32: &str, code: &str, unix_seconds: u64) -> bool {
+    verify_step(secret_base32, code, unix_seconds).is_some()
 }
 
 #[cfg(test)]
@@ -118,5 +123,13 @@ mod tests {
         let secret = generate_secret();
         assert!(!verify(&secret, "12345", 0));
         assert!(!verify(&secret, "abcdef", 0));
+    }
+
+    #[test]
+    fn reports_the_matched_step_for_replay_checks() {
+        let secret = encode_base32(b"12345678901234567890");
+        let step = verify_step(&secret, &code_at(&secret, 59).unwrap(), 59).unwrap();
+        assert_eq!(step, 59 / 30);
+        assert_eq!(verify_step(&secret, "000000", 59), None);
     }
 }

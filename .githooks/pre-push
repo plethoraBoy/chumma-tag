@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# Git pre-push hook: run the full Rust CI before allowing a push.
+# Installed with: git config core.hooksPath .githooks
+# Bypassing with --no-verify is prohibited by AGENTS.md; GitHub branch
+# protection is the independent enforcement layer.
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+echo "Running Rust CI before push (scripts/check-rust-ci.sh)..."
+
+if command -v sh >/dev/null 2>&1; then
+    sh scripts/check-rust-ci.sh
+    status=$?
+else
+    echo "No POSIX shell found; run scripts/check-rust-ci.ps1 manually before pushing." >&2
+    exit 1
+fi
+
+if [ "$status" -ne 0 ]; then
+    echo "" >&2
+    echo "PUSH BLOCKED: Rust CI failed (exit $status)." >&2
+    echo "Fix the failures above, rerun scripts/check-rust-ci.sh, and push again." >&2
+    echo "Never bypass this hook with --no-verify (see AGENTS.md)." >&2
+    exit "$status"
+fi
+
+echo "Rust CI passed; allowing push."
+exit 0

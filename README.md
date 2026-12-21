@@ -29,13 +29,32 @@ PowerShell or a POSIX shell.
    - Windows PowerShell: `Copy-Item .env.example .env`
    - macOS/Linux: `cp .env.example .env`
 2. Start PostgreSQL: `docker compose up -d postgres`
-3. Check the Rust workspace:
+3. Install the repository hooks once: `git config core.hooksPath .githooks`
+4. Check the Rust workspace:
 
 ```sh
 cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace --all-targets
 ```
+
+Or run every CI check with one command:
+
+```powershell
+./scripts/check-rust-ci.ps1   # Windows
+```
+
+```sh
+scripts/check-rust-ci.sh      # Linux / Git Bash
+```
+
+`AGENTS.md` defines the mandatory pre-push policy: no push until formatting,
+compilation, Clippy (`-D warnings`) and the full test suite pass, and the
+GitHub Actions run for the pushed commit is verified.
+
+Authentication design (single token flow, OTP lifecycle, refresh rotation,
+admin MFA) is documented in `docs/AUTH.md`. Current implementation status is
+tracked in `docs/PRODUCTION_READINESS.md`.
 
 The integration-test helpers use `TEST_DATABASE_URL` when provided. Otherwise
 they use the local development PostgreSQL URL from the test utilities. The

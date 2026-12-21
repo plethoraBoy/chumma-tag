@@ -29,6 +29,34 @@ const MAX_DURATION_MINUTES: i64 = 180;
 const MIN_DURATION_MINUTES: i64 = 5;
 const ENCOUNTERS_PER_HOUR: i64 = 30;
 
+/// Columns shared by session queries: `id, status, started_at, expires_at, secret`.
+type SessionQueryRow = (Uuid, String, DateTime<Utc>, DateTime<Utc>, String);
+
+/// A rotating encounter token joined with its owning session.
+type PeerTokenRow = (Uuid, Uuid, DateTime<Utc>, String, DateTime<Utc>);
+
+/// A confirmed encounter pair with the columns needed to build a card.
+type CrossedPairRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    Uuid,
+    String,
+    DateTime<Utc>,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+/// An encounter pair returned by the internal pair lookup.
+type PairDetailRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+);
+
 fn random_secret() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
@@ -68,7 +96,7 @@ struct SessionRow {
 }
 
 async fn live_session(state: &AppState, user_id: Uuid) -> ApiResult<Option<SessionRow>> {
-    let row: Option<(Uuid, String, DateTime<Utc>, DateTime<Utc>, String)> = sqlx::query_as(
+    let row: Option<SessionQueryRow> = sqlx::query_as(
         "SELECT id, status, started_at, expires_at, secret FROM discovery.encounter_sessions
          WHERE user_id = $1 AND status IN ('active','paused') AND expires_at > now()
          ORDER BY started_at DESC LIMIT 1",
@@ -217,7 +245,7 @@ async fn set_status(
     from: &[&str],
     to: &str,
 ) -> ApiResult<DiscoverySession> {
-    let updated: Option<(Uuid, String, DateTime<Utc>, DateTime<Utc>, String)> = sqlx::query_as(
+    let updated: Option<SessionQueryRow> = sqlx::query_as(
         "UPDATE discovery.encounter_sessions
          SET status = $3,
              stopped_at = CASE WHEN $3 = 'stopped' THEN now() ELSE stopped_at END
@@ -423,22 +451,28 @@ async fn person_window(
     window
 }
 
-async fn build_card(
-    state: &AppState,
+/// Identity and timing of an encounter card, grouped to keep [`build_card`]
+/// down to a readable number of parameters.
+struct CardIdentity {
     pair_id: Uuid,
     card_id: Uuid,
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
+}
+
+async fn build_card(
+    state: &AppState,
+    card: CardIdentity,
     my_user: Uuid,
     peer_user: Uuid,
     status: &str,
 ) -> EncounterCard {
     let hints = profile_hints(state, my_user, peer_user).await;
     EncounterCard {
-        card_id,
-        pair_id,
-        created_at,
-        expires_at,
+        card_id: card.card_id,
+        pair_id: card.pair_id,
+        created_at: card.created_at,
+        expires_at: card.expires_at,
         shared_interests: hints.shared_interests,
         shared_languages: hints.shared_languages,
         status: status.to_string(),
@@ -462,7 +496,7 @@ pub async fn report_encounter(
     }
     require_adult(&state, user.user_id).await?;
 
-    let peer: Option<(Uuid, Uuid, DateTime<Utc>, String, DateTime<Utc>)> = sqlx::query_as(
+    let peer: Option<PeerTokenRow> = sqlx::query_as(
         "SELECT t.session_id, t.user_id, t.expires_at, s.status, s.expires_at
          FROM discovery.rotating_encounter_tokens t
          JOIN discovery.encounter_sessions s ON s.id = t.session_id
@@ -582,10 +616,12 @@ pub async fn report_encounter(
     if status == "confirmed" {
         let card = build_card(
             &state,
-            pair_id,
-            card_id,
-            created_at,
-            expires_at,
+            CardIdentity {
+                pair_id,
+                card_id,
+                created_at,
+                expires_at,
+            },
             user.user_id,
             peer_user,
             &status,
@@ -608,16 +644,7 @@ pub async fn crossed_paths(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> ApiResult<Json<CrossedPathsResponse>> {
-    let rows: Vec<(
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        DateTime<Utc>,
-        DateTime<Utc>,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let rows: Vec<CrossedPairRow> = sqlx::query_as(
         "SELECT id, card_id, user_a, user_b, status, created_at, expires_at, confirmed_at
              FROM discovery.encounter_pairs
              WHERE (user_a = $1 OR user_b = $1) AND status = 'confirmed' AND expires_at > now()
@@ -647,10 +674,12 @@ pub async fn crossed_paths(
         cards.push(
             build_card(
                 &state,
-                id,
-                card_id,
-                created_at,
-                expires_at,
+                CardIdentity {
+                    pair_id: id,
+                    card_id,
+                    created_at,
+                    expires_at,
+                },
                 user.user_id,
                 peer,
                 &status,
@@ -665,14 +694,7 @@ pub async fn internal_pair(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let row: Option<(
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-    )> = sqlx::query_as(
+    let row: Option<PairDetailRow> = sqlx::query_as(
         "SELECT id, user_a, user_b, status, expires_at, confirmed_at
              FROM discovery.encounter_pairs WHERE id = $1",
     )
