@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -23,6 +25,8 @@ use chummatag_contracts::{
 use crate::AppState;
 
 const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+const ATTACHMENTS_PER_HOUR: i64 = 30;
+const ATTACHMENT_BYTES_PER_DAY: i64 = 200 * 1024 * 1024;
 const MESSAGES_PER_MINUTE: i64 = 30;
 const MAX_ENVELOPES_PER_MESSAGE: usize = 20;
 const MAX_CIPHERTEXT_BYTES: usize = 64 * 1024;
@@ -744,6 +748,21 @@ pub async fn upload_attachment(
             "attachment must be between 1 byte and 5 MB",
         ));
     }
+    // Per-user quotas bound disk and bandwidth abuse by a single account.
+    let (recent, daily_bytes): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'),
+                coalesce(sum(size_bytes) FILTER (WHERE created_at > now() - interval '1 day'), 0)::bigint
+         FROM messaging.attachments WHERE uploader_id = $1",
+    )
+    .bind(user.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if recent >= ATTACHMENTS_PER_HOUR || daily_bytes + bytes.len() as i64 > ATTACHMENT_BYTES_PER_DAY
+    {
+        return Err(ApiError::too_many(
+            "attachment upload limit reached; try again later",
+        ));
+    }
     let dir = PathBuf::from(&state.settings.uploads_dir).join("chat");
     tokio::fs::create_dir_all(&dir)
         .await
@@ -754,7 +773,7 @@ pub async fn upload_attachment(
         .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
     let url = format!("/media/chat/{filename}");
     let id = Uuid::now_v7();
-    sqlx::query(
+    if let Err(err) = sqlx::query(
         "INSERT INTO messaging.attachments
             (id, conversation_id, uploader_id, storage_path, mime, size_bytes)
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -766,13 +785,83 @@ pub async fn upload_attachment(
     .bind(&stored_mime)
     .bind(bytes.len() as i64)
     .execute(&state.pool)
-    .await?;
+    .await
+    {
+        // Never leave an orphaned file behind when the row cannot be written.
+        let _ = tokio::fs::remove_file(dir.join(&filename)).await;
+        return Err(err.into());
+    }
     Ok(Json(AttachmentUploadResponse {
         attachment_id: id,
         url,
         mime: stored_mime,
         size: bytes.len() as i64,
     }))
+}
+
+/// Authenticated media download: a file is only served to a participant of
+/// the conversation it belongs to (and never across a block). Knowing the URL
+/// is not authorization.
+pub async fn download_attachment(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(file): Path<String>,
+) -> ApiResult<Response> {
+    // Only server-generated names can exist; reject traversal outright.
+    if file.is_empty()
+        || file.len() > 80
+        || file.contains("..")
+        || file.contains('/')
+        || file.contains('\\')
+    {
+        return Err(ApiError::not_found("attachment not found"));
+    }
+    let storage_path = format!("/media/chat/{file}");
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT conversation_id, mime FROM messaging.attachments WHERE storage_path = $1",
+    )
+    .bind(&storage_path)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((conversation_id, mime)) = row else {
+        return Err(ApiError::not_found("attachment not found"));
+    };
+    let (_, peer) = load_conversation(&state.pool, conversation_id, user.user_id).await?;
+    if chummatag_database::safety::blocks_between(&state.pool, user.user_id, peer).await? {
+        return Err(ApiError::not_found("attachment not found"));
+    }
+
+    let path = PathBuf::from(&state.settings.uploads_dir)
+        .join("chat")
+        .join(&file);
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError::not_found("attachment not found"))
+        }
+        Err(err) => return Err(ApiError::Internal(anyhow::Error::new(err))),
+    };
+    let content_type = HeaderValue::from_str(&mime)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 pub async fn delete_conversation(
