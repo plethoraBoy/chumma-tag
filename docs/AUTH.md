@@ -23,6 +23,22 @@ tokens carry no `sid`) and no client used it. If an external identity provider
 is ever added, it must be integrated at the identity edge (exchange for an
 identity-issued session), never by mixing validators.
 
+## Admin MFA recovery
+
+There is deliberately no in-console recovery: an admin who cannot produce a
+TOTP code cannot be vouched for by the console. An operator with database
+access runs the offline command from the deployment host:
+
+```sh
+admin-service reset-mfa --email admin@chummatag.com --yes
+```
+
+It rotates the TOTP secret, clears the failed-attempt lockout, revokes every
+session of that admin and writes an `admin.mfa.reset` audit entry (actor
+`offline-cli`). The new secret and an `otpauth://` URL are printed once to
+stdout: enroll them in the authenticator immediately and never paste them into
+logs or tickets. `--yes` is required because the admin's sessions are revoked.
+
 ## `AUTH_MODE` selects OTP delivery only
 
 | Value | Meaning |
