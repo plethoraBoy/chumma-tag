@@ -477,3 +477,71 @@ async fn reports_page_searches_and_paginates() {
 
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
+    let Some((db, _state)) = setup().await else {
+        return;
+    };
+    let email = "admin@chummatag.local";
+    let before: String =
+        sqlx::query_scalar("SELECT mfa_secret FROM platform.admin_accounts WHERE email = $1")
+            .bind(email)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+
+    // An open session must not survive a recovery.
+    sqlx::query(
+        "INSERT INTO platform.admin_sessions (id, admin_id, token_hash, expires_at)
+         SELECT $1, id, $2, now() + interval '1 hour'
+         FROM platform.admin_accounts WHERE email = $3",
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4().to_string())
+    .bind(email)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let reset = chummatag_admin::recovery::reset_admin_mfa(&db.pool, email)
+        .await
+        .expect("reset");
+    assert_ne!(reset.secret, before, "the secret rotates");
+    assert_eq!(reset.sessions_revoked, 1);
+
+    let (secret, reset_at, locked, failed): (
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        i32,
+    ) = sqlx::query_as(
+        "SELECT mfa_secret, mfa_reset_at, locked_until, failed_attempts
+         FROM platform.admin_accounts WHERE email = $1",
+    )
+    .bind(email)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(secret, reset.secret);
+    assert!(reset_at.is_some(), "the reset is recorded");
+    assert!(locked.is_none(), "a lockout is cleared");
+    assert_eq!(failed, 0);
+
+    let action: String = sqlx::query_scalar(
+        "SELECT action FROM platform.audit_logs WHERE target = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(email)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(action, "admin.mfa.reset");
+
+    assert!(
+        chummatag_admin::recovery::reset_admin_mfa(&db.pool, "nobody@example.com")
+            .await
+            .is_err(),
+        "an unknown admin cannot be reset"
+    );
+    db.drop().await.unwrap();
+}
