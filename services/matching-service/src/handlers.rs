@@ -35,6 +35,18 @@ pub async fn decide(
     if user_id != pair.user_a && user_id != pair.user_b {
         return Err(ApiError::forbidden("you are not part of this encounter"));
     }
+    if let Some(action) = chummatag_database::safety::active_restriction(
+        &state.pool,
+        user_id,
+        chummatag_database::safety::MATCHING_RESTRICTIONS,
+    )
+    .await?
+    {
+        tracing::info!(%user_id, %action, "restricted account tried to match");
+        return Err(ApiError::forbidden(
+            "your account is currently restricted from matching",
+        ));
+    }
     let peer_id = if user_id == pair.user_a {
         pair.user_b
     } else {

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_chat::handlers::{
-    internal_create_conversation, internal_purge, mark_read_core, send_message_core,
-    upload_attachment, AttachmentBody,
+    download_attachment, internal_create_conversation, internal_purge, mark_read_core,
+    send_message_core, upload_attachment, AttachmentBody,
 };
 use chummatag_chat::{spawn_pg_listener, AppState, ChatEnvelope};
 use chummatag_common::ApiError;
@@ -300,5 +300,119 @@ async fn purge_erases_content_and_closes_conversations() {
             .await
             .unwrap();
     assert_eq!(status, "closed");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn restricted_peer_cannot_message() {
+    let Some(Setup { db, state, .. }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let conversation_id = open_conversation(&state, a, b).await;
+    sqlx::query(
+        "INSERT INTO trust_safety.restrictions (id, user_id, action, reason, created_by)
+         VALUES ($1, $2, 'restrict_messaging', 'test', $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(a)
+    .bind(Uuid::now_v7())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let err = send_message_core(&state, conversation_id, a, text("hi"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Forbidden(_)));
+    // The other participant is unaffected.
+    send_message_core(&state, conversation_id, b, text("hi"))
+        .await
+        .unwrap();
+    db.drop().await.unwrap();
+}
+
+fn auth(user_id: Uuid) -> AuthUser {
+    AuthUser {
+        user_id,
+        session_id: Uuid::new_v4(),
+        roles: vec!["user".into()],
+    }
+}
+
+#[tokio::test]
+async fn attachment_download_requires_conversation_membership() {
+    let Some(Setup { db, state, .. }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let conversation_id = open_conversation(&state, a, b).await;
+    let upload = upload_attachment(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::extract::Path(conversation_id),
+        axum::Json(AttachmentBody {
+            mime: "image/png".into(),
+            data_base64: "aGVsbG8=".into(),
+            encrypted: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    let file = upload.url.rsplit('/').next().unwrap().to_string();
+
+    // The peer participant can download...
+    assert!(download_attachment(
+        axum::extract::State(state.clone()),
+        auth(b),
+        axum::extract::Path(file.clone()),
+    )
+    .await
+    .is_ok());
+    // ...but an outsider cannot, even with the exact URL.
+    assert!(matches!(
+        download_attachment(
+            axum::extract::State(state.clone()),
+            auth(Uuid::new_v4()),
+            axum::extract::Path(file.clone()),
+        )
+        .await,
+        Err(ApiError::NotFound(_))
+    ));
+    // Path traversal is rejected before touching the filesystem.
+    assert!(matches!(
+        download_attachment(
+            axum::extract::State(state.clone()),
+            auth(b),
+            axum::extract::Path("../identity".to_string()),
+        )
+        .await,
+        Err(ApiError::NotFound(_))
+    ));
+    // After a block, the media is no longer served.
+    sqlx::query("INSERT INTO trust_safety.blocks (id, blocker_id, blocked_id) VALUES ($1,$2,$3)")
+        .bind(Uuid::now_v7())
+        .bind(a)
+        .bind(b)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        download_attachment(
+            axum::extract::State(state.clone()),
+            auth(b),
+            axum::extract::Path(file.clone()),
+        )
+        .await,
+        Err(ApiError::NotFound(_))
+    ));
+
+    let _ = tokio::fs::remove_file(
+        std::path::PathBuf::from(&state.settings.uploads_dir)
+            .join("chat")
+            .join(file),
+    )
+    .await;
     db.drop().await.unwrap();
 }

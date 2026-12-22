@@ -2,8 +2,9 @@
 # Usage: scripts/check-rust-ci.ps1
 # Exits non-zero on the first failing check.
 # Native commands report failure through $LASTEXITCODE, not exceptions, so the
-# script does not set $ErrorActionPreference = 'Stop' (Cargo writes progress to
-# stderr, which Windows PowerShell would otherwise treat as terminating).
+# script forces 'Continue' (Cargo writes progress to stderr, which PowerShell
+# would otherwise treat as a terminating error when the parent sets 'Stop').
+$ErrorActionPreference = 'Continue'
 Set-Location (Join-Path $PSScriptRoot '..')
 
 $checks = @(

@@ -1,15 +1,17 @@
 //! Gateway tests: prefix routing, header hygiene, error normalization,
 //! request IDs and per-IP rate limiting (no database required).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::routing::any;
 use axum::{Json, Router};
-use chummatag_gateway::{router, ws_target, GatewayState, RateLimiter};
+use chummatag_gateway::{
+    router, ws_target, Cidr, GatewayState, ProxyTrust, RateLimiter, RatePolicies,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -42,6 +44,9 @@ async fn echo(
         "request_id": header("x-request-id"),
         "internal_token": header("x-internal-token"),
         "content_type": header("content-type"),
+        "client_ip": header("x-client-ip"),
+        "forwarded_for": header("x-forwarded-for"),
+        "real_ip": header("x-real-ip"),
         "body": String::from_utf8_lossy(&body),
     }))
 }
@@ -184,4 +189,113 @@ async fn per_ip_rate_limit_returns_429_after_the_budget() {
 fn ws_target_strips_scheme_and_trailing_slash() {
     assert_eq!(ws_target("http://127.0.0.1:8085"), "127.0.0.1:8085");
     assert_eq!(ws_target("https://chat.example.com/"), "chat.example.com");
+}
+
+fn xff_headers(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", HeaderValue::from_str(value).unwrap());
+    headers
+}
+
+#[test]
+fn cidr_matches_only_its_network() {
+    let v4 = Cidr::parse("10.0.0.0/8").unwrap();
+    assert!(v4.contains("10.1.2.3".parse().unwrap()));
+    assert!(!v4.contains("11.0.0.1".parse().unwrap()));
+    assert!(Cidr::parse("0.0.0.0/0")
+        .unwrap()
+        .contains("203.0.113.9".parse().unwrap()));
+    let v6 = Cidr::parse("2001:db8::/32").unwrap();
+    assert!(v6.contains("2001:db8:1::1".parse().unwrap()));
+    assert!(!v6.contains("2001:db9::1".parse().unwrap()));
+    // Families never match each other and malformed blocks are rejected.
+    assert!(!v4.contains("2001:db8::1".parse().unwrap()));
+    assert!(Cidr::parse("10.0.0.0/33").is_none());
+    assert!(Cidr::parse("not-a-cidr").is_none());
+}
+
+#[test]
+fn proxy_trust_only_honours_configured_proxies() {
+    let peer: IpAddr = "127.0.0.1".parse().unwrap();
+    let none = ProxyTrust::default();
+    assert_eq!(none.client_ip(peer, &xff_headers("9.9.9.9")), peer);
+
+    let trust = ProxyTrust::parse("127.0.0.1/32, 10.0.0.0/8").unwrap();
+    // Trusted hops are skipped from the right; the first untrusted is the client.
+    assert_eq!(
+        trust.client_ip(peer, &xff_headers("9.9.9.9, 10.1.2.3")),
+        "9.9.9.9".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        trust.client_ip(peer, &xff_headers("9.9.9.9, 10.1.2.3, 8.8.8.8")),
+        "8.8.8.8".parse::<IpAddr>().unwrap()
+    );
+    assert_eq!(
+        trust.client_ip(peer, &xff_headers("9.9.9.9")),
+        "9.9.9.9".parse::<IpAddr>().unwrap()
+    );
+    // A malformed chain falls back to the peer, never further left.
+    assert_eq!(trust.client_ip(peer, &xff_headers("not-an-ip")), peer);
+    // An untrusted direct peer cannot inject X-Forwarded-For at all.
+    let direct: IpAddr = "203.0.113.5".parse().unwrap();
+    assert_eq!(trust.client_ip(direct, &xff_headers("9.9.9.9")), direct);
+}
+
+#[tokio::test]
+async fn forwarding_headers_are_stripped_and_replaced() {
+    let upstream = spawn_upstream(Router::new().fallback(any(echo))).await;
+    let state = GatewayState::new(vec![("/v1/profiles".into(), upstream)], None);
+    let app = router(state);
+
+    let mut req = request("GET", "/v1/profiles/me", "");
+    req.headers_mut()
+        .insert("x-forwarded-for", HeaderValue::from_static("9.9.9.9"));
+    req.headers_mut()
+        .insert("x-real-ip", HeaderValue::from_static("8.8.8.8"));
+    req.headers_mut()
+        .insert("x-client-ip", HeaderValue::from_static("7.7.7.7"));
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    // Client-supplied values never reach the service...
+    assert!(body["forwarded_for"].is_null());
+    assert!(body["real_ip"].is_null());
+    // ...and the gateway's own value is the direct peer (no trusted proxy).
+    assert_eq!(body["client_ip"], "127.0.0.1");
+}
+
+#[tokio::test]
+async fn otp_endpoint_has_a_stricter_limit() {
+    let upstream = spawn_upstream(Router::new().fallback(any(echo))).await;
+    let mut state = GatewayState::new(vec![("/v1/auth".into(), upstream)], None);
+    state.limits = RatePolicies::new(vec![(
+        "/v1/auth/otp".into(),
+        RateLimiter::new(2, Duration::from_secs(60)),
+    )]);
+    let app = router(state);
+
+    for _ in 0..2 {
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/v1/auth/otp/request", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/v1/auth/otp/request", ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers().get("retry-after").unwrap(), "60");
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "rate_limited");
+
+    // A different auth endpoint is not affected by the OTP bucket.
+    let response = app
+        .oneshot(request("POST", "/v1/auth/refresh", ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }

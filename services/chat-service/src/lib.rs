@@ -22,7 +22,6 @@ use chummatag_platform_adapters::ProfileLookup;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgListener, PgPool};
 use tokio::sync::broadcast;
-use tower_http::services::ServeDir;
 use uuid::Uuid;
 
 pub const NOTIFY_CHANNEL: &str = "chummatag_chat";
@@ -106,12 +105,9 @@ pub fn router(state: AppState) -> Router {
             delete(handlers::delete_conversation),
         )
         .route("/v1/chat/starters", get(handlers::starters))
-        // Chat media is private: authenticated, and scoped to this service's
-        // own directory instead of the whole shared uploads root.
-        .nest_service(
-            "/media/chat",
-            ServeDir::new(std::path::PathBuf::from(&state.settings.uploads_dir).join("chat")),
-        )
+        // Chat media is private: authenticated, conversation-authorized and
+        // scoped to this service's own directory.
+        .route("/media/chat/{file}", get(handlers::download_attachment))
         .route_layer(middleware::from_fn_with_state(auth_state, require_auth));
 
     let internal_state = state.settings.internal_service_token.clone();
