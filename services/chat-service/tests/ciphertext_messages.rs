@@ -49,10 +49,22 @@ fn auth(user_id: Uuid) -> AuthUser {
 
 async fn open_conversation(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
     let (user_a, user_b) = (a.min(b), a.max(b));
+    let match_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO matching.matches (id, pair_id, user_a, user_b)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(match_id)
+    .bind(Uuid::now_v7())
+    .bind(user_a)
+    .bind(user_b)
+    .execute(&state.pool)
+    .await
+    .unwrap();
     let response = internal_create_conversation(
         axum::extract::State(state.clone()),
         axum::Json(InternalCreateConversationRequest {
-            match_id: Uuid::now_v7(),
+            match_id,
             user_a,
             user_b,
         }),

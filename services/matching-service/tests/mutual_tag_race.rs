@@ -233,6 +233,40 @@ async fn restricted_users_cannot_decide() {
     db.drop().await.unwrap();
 }
 
+#[tokio::test]
+async fn suspended_accounts_cannot_decide() {
+    let Some((db, state)) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let pair = pair_between(a, b);
+    // A suspension is recorded as a restriction row; 'suspend' is part of
+    // MATCHING_RESTRICTIONS, so it must block decisions like a ban does.
+    sqlx::query(
+        "INSERT INTO trust_safety.restrictions (id, user_id, action, reason, created_by)
+         VALUES ($1, $2, 'suspend', 'test', $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(a)
+    .bind(Uuid::now_v7())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let result = decide(&state, &pair, a, TagDecision::Tag).await;
+    assert!(matches!(result, Err(ApiError::Forbidden(_))));
+    // The peer is unaffected.
+    assert!(decide(&state, &pair, b, TagDecision::Tag).await.is_ok());
+
+    // An expired suspension no longer applies.
+    sqlx::query("UPDATE trust_safety.restrictions SET expires_at = now() - interval '1 minute'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert!(decide(&state, &pair, a, TagDecision::Tag).await.is_ok());
+    db.drop().await.unwrap();
+}
+
 struct RecordingChat {
     closed: Mutex<Vec<Uuid>>,
 }

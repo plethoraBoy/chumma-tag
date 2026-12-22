@@ -928,6 +928,27 @@ pub async fn internal_create_conversation(
             "a conversation cannot be created for a blocked pair",
         ));
     }
+    // A conversation may only exist for an active one-to-one match between
+    // exactly these two users. Read-only cross-schema authorization fact from
+    // the matching service, as with blocks/account status (single-database
+    // MVP; matching still owns every write to this table).
+    let match_row: Option<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT user_a, user_b, status FROM matching.matches WHERE id = $1")
+            .bind(body.match_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let match_is_valid = matches!(
+        match_row,
+        Some((user_a, user_b, ref status))
+            if status == "active"
+                && ((user_a == body.user_a && user_b == body.user_b)
+                    || (user_a == body.user_b && user_b == body.user_a))
+    );
+    if !match_is_valid {
+        return Err(ApiError::unprocessable(
+            "a conversation needs an active match between the two users",
+        ));
+    }
     let (a, b) = (body.user_a.min(body.user_b), body.user_a.max(body.user_b));
     let mut tx = state.pool.begin().await?;
     // ON CONFLICT without a target covers both uniques: match_id and the

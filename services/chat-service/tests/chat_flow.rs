@@ -61,12 +61,30 @@ async fn setup() -> Option<Setup> {
     Some(Setup { db, state, events })
 }
 
+/// Insert a match row the way the matching service would own it; the chat
+/// service only reads it to authorize conversation creation.
+async fn create_match(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
+    let match_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO matching.matches (id, pair_id, user_a, user_b)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(match_id)
+    .bind(Uuid::now_v7())
+    .bind(a.min(b))
+    .bind(a.max(b))
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    match_id
+}
+
 async fn open_conversation(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
     let pair = (a.min(b), a.max(b));
     internal_create_conversation(
         axum::extract::State(state.clone()),
         axum::Json(InternalCreateConversationRequest {
-            match_id: Uuid::now_v7(),
+            match_id: create_match(state, a, b).await,
             user_a: pair.0,
             user_b: pair.1,
         }),
@@ -97,7 +115,7 @@ async fn conversation_is_created_once_and_messages_flow() {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let match_id = Uuid::now_v7();
+    let match_id = create_match(&state, a, b).await;
     let pair = (a.min(b), a.max(b));
 
     // Idempotent internal creation.
