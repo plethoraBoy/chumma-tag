@@ -51,6 +51,23 @@ services:
     networks:
       - chummatag
 
+  # Shared counters for the gateway's rate limits. Optional: without
+  # REDIS_URL (or if Redis is down) each gateway instance limits on its own.
+  redis:
+    image: redis:7-alpine
+    container_name: chummatag-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+    networks:
+      - chummatag
+
   identity-service:
     <<: *backend
     command: ["identity-service"]

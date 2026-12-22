@@ -17,6 +17,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use redis::aio::MultiplexedConnection;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -164,12 +165,28 @@ impl RatePolicies {
         ])
     }
 
-    pub fn check(&self, path: &str, ip: IpAddr) -> bool {
-        self.entries
+    pub async fn check(&self, path: &str, ip: IpAddr) -> bool {
+        match self
+            .entries
             .iter()
             .find(|(prefix, _)| path == prefix || path.starts_with(&format!("{prefix}/")))
-            .map(|(_, limiter)| limiter.check(ip))
-            .unwrap_or(true)
+        {
+            Some((_, limiter)) => limiter.check(ip).await,
+            None => true,
+        }
+    }
+
+    /// Count every policy through one shared store, namespaced per policy.
+    pub fn with_shared(mut self, limiter: &RedisLimiter) -> Self {
+        self.entries = self
+            .entries
+            .into_iter()
+            .map(|(prefix, rate)| {
+                let rate = rate.shared(limiter, format!("rl:{prefix}"));
+                (prefix, rate)
+            })
+            .collect();
+        self
     }
 }
 
@@ -209,6 +226,13 @@ impl GatewayState {
             .find(|(prefix, _)| path == prefix || path.starts_with(&format!("{prefix}/")))
             .map(|(_, url)| url.as_str())
     }
+
+    /// Switch every limiter to a shared store, for multi-instance deployments.
+    pub fn with_shared_rate_store(mut self, limiter: &RedisLimiter) -> Self {
+        self.rate = self.rate.shared(limiter, "rl:global");
+        self.limits = self.limits.with_shared(limiter);
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,44 +241,122 @@ impl GatewayState {
 
 struct Window {
     started: Instant,
-    count: u32,
+    count: u64,
 }
 
-#[derive(Clone)]
-pub struct RateLimiter {
-    inner: Arc<Mutex<HashMap<IpAddr, Window>>>,
-    limit: u32,
-    window: Duration,
+/// This instance's fallback counters, and the whole limiter without Redis.
+#[derive(Default)]
+pub struct MemoryLimiter {
+    windows: Mutex<HashMap<String, Window>>,
 }
 
-impl RateLimiter {
-    pub fn new(limit: u32, window: Duration) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(HashMap::new())),
-            limit,
-            window,
-        }
-    }
-
-    pub fn check(&self, ip: IpAddr) -> bool {
-        let mut map = self.inner.lock().expect("rate limiter poisoned");
+impl MemoryLimiter {
+    pub fn hit(&self, key: &str, window: Duration) -> u64 {
+        let mut map = self.windows.lock().expect("rate limiter poisoned");
         if map.len() > 10_000 {
-            let window = self.window;
             map.retain(|_, entry| entry.started.elapsed() < window);
         }
         let now = Instant::now();
-        let entry = map.entry(ip).or_insert(Window {
+        let entry = map.entry(key.to_string()).or_insert(Window {
             started: now,
             count: 0,
         });
-        if now.duration_since(entry.started) >= self.window {
+        if now.duration_since(entry.started) >= window {
             *entry = Window {
                 started: now,
                 count: 0,
             };
         }
         entry.count += 1;
-        entry.count <= self.limit
+        entry.count
+    }
+}
+
+/// INCR and EXPIRE in one atomic step, so a counter can never outlive its
+/// window (a crash between the two commands would otherwise leave a
+/// permanent counter behind).
+const HIT_SCRIPT: &str = r#"
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+"#;
+
+/// Counters shared by every gateway instance, so limits hold behind a load
+/// balancer instead of multiplying by the number of processes.
+#[derive(Clone)]
+pub struct RedisLimiter {
+    conn: MultiplexedConnection,
+}
+
+impl RedisLimiter {
+    pub async fn connect(url: &str) -> Result<Self, String> {
+        let client = redis::Client::open(url).map_err(|err| err.to_string())?;
+        let conn = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(Self { conn })
+    }
+
+    async fn hit(&self, key: &str, window: Duration) -> Result<u64, String> {
+        let mut conn = self.conn.clone();
+        redis::Script::new(HIT_SCRIPT)
+            .key(key)
+            .arg(window.as_secs().max(1))
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|err| err.to_string())
+    }
+}
+
+#[derive(Clone)]
+pub struct RateLimiter {
+    limit: u32,
+    window: Duration,
+    /// Namespaces this limiter's counters inside a shared store.
+    prefix: String,
+    local: Arc<MemoryLimiter>,
+    shared: Option<Arc<RedisLimiter>>,
+}
+
+impl RateLimiter {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            prefix: "rl".into(),
+            local: Arc::new(MemoryLimiter::default()),
+            shared: None,
+        }
+    }
+
+    /// Also count through a shared store. Local counters stay the fallback
+    /// when it is unreachable: an outage can neither open the door nor take
+    /// the gateway down.
+    pub fn shared(mut self, limiter: &RedisLimiter, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self.shared = Some(Arc::new(limiter.clone()));
+        self
+    }
+
+    pub async fn check(&self, key: impl std::fmt::Display) -> bool {
+        let key = format!("{}:{key}", self.prefix);
+        let count = match &self.shared {
+            Some(shared) => match shared.hit(&key, self.window).await {
+                Ok(count) => count,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "shared rate limiter unavailable; using this instance's counters"
+                    );
+                    self.local.hit(&key, self.window)
+                }
+            },
+            None => self.local.hit(&key, self.window),
+        };
+        count <= u64::from(self.limit)
     }
 }
 
@@ -270,7 +372,7 @@ async fn rate_limit(
     }
     // Keyed on the trusted client address, never on a client-supplied header.
     let ip = state.proxy.client_ip(addr.ip(), req.headers());
-    if !state.rate.check(ip) || !state.limits.check(path, ip) {
+    if !state.rate.check(ip).await || !state.limits.check(path, ip).await {
         return rate_limited_response();
     }
     next.run(req).await

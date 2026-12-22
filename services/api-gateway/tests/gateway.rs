@@ -299,3 +299,33 @@ async fn otp_endpoint_has_a_stricter_limit() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+/// Two gateway instances sharing one Redis store must see each other's
+/// counters; without Redis this test skips (the in-memory path is covered by
+/// the router tests).
+#[tokio::test]
+async fn shared_rate_limiter_counts_across_instances() {
+    let Ok(url) = std::env::var("REDIS_URL") else {
+        return;
+    };
+    let Ok(store) = chummatag_gateway::RedisLimiter::connect(&url).await else {
+        return;
+    };
+    let prefix = format!("test:{}", uuid::Uuid::new_v4());
+    let first = RateLimiter::new(2, Duration::from_secs(60)).shared(&store, &prefix);
+    let second = RateLimiter::new(2, Duration::from_secs(60)).shared(&store, &prefix);
+
+    assert!(first.check("1.2.3.4").await);
+    assert!(
+        second.check("1.2.3.4").await,
+        "the second instance sees the first hit"
+    );
+    assert!(
+        !first.check("1.2.3.4").await,
+        "the shared window is exhausted"
+    );
+    assert!(
+        second.check("5.6.7.8").await,
+        "other clients have their own bucket"
+    );
+}
