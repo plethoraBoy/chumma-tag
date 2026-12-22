@@ -29,5 +29,6 @@ run "cargo check --workspace --all-targets --all-features" cargo check --workspa
 run "cargo clippy --workspace --all-targets --all-features -- -D warnings" cargo clippy --workspace --all-targets --all-features -- -D warnings
 run "cargo test --workspace --all-features" cargo test --workspace --all-features
 run "rune mobile cargo check" cargo check --manifest-path apps/mobile/rune/Cargo.toml --all-targets --locked
+run "rune mobile cargo test" cargo test --manifest-path apps/mobile/rune/Cargo.toml
 
 printf '\nAll Rust CI checks passed.\n'

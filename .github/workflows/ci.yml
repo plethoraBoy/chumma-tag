@@ -48,6 +48,8 @@ jobs:
           workspaces: apps/mobile/rune -> apps/mobile/rune/target
       - name: Compile mobile client and test targets
         run: cargo check --manifest-path apps/mobile/rune/Cargo.toml --all-targets --locked
+      - name: Run mobile tests
+        run: cargo test --manifest-path apps/mobile/rune/Cargo.toml
   test:
     name: Format, lint and test
     runs-on: ubuntu-latest

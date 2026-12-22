@@ -12,7 +12,8 @@ $checks = @(
     @{ Name = 'cargo check --workspace --all-targets --all-features'; Args = @('check', '--workspace', '--all-targets', '--all-features') },
     @{ Name = 'cargo clippy --workspace --all-targets --all-features -- -D warnings'; Args = @('clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings') },
     @{ Name = 'cargo test --workspace --all-features'; Args = @('test', '--workspace', '--all-features') },
-    @{ Name = 'rune mobile cargo check'; Args = @('check', '--manifest-path', 'apps/mobile/rune/Cargo.toml', '--all-targets', '--locked') }
+    @{ Name = 'rune mobile cargo check'; Args = @('check', '--manifest-path', 'apps/mobile/rune/Cargo.toml', '--all-targets', '--locked') },
+    @{ Name = 'rune mobile cargo test'; Args = @('test', '--manifest-path', 'apps/mobile/rune/Cargo.toml') }
 )
 
 foreach ($check in $checks) {
