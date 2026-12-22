@@ -87,6 +87,13 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
             state.onboarding.needs_profile = false;
             state.route_after_onboarding();
         }
+        Action::UpdateProfileDetails => {
+            if let Some(profile) = parse::<MyProfileResponse>(&first.body) {
+                state.profile = Some(profile);
+            }
+            state.editing_profile = false;
+            state.flash = Some("Profile updated.".into());
+        }
         Action::LoadInterests => {
             if let Some(catalog) = parse::<InterestCatalogResponse>(&first.body) {
                 state.interests_catalog = catalog.interests;

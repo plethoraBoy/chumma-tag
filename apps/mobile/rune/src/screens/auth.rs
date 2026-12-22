@@ -264,7 +264,7 @@ pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
     )
 }
 
-fn toggle_interest(s: &mut State, id: &str) {
+pub(super) fn toggle_interest(s: &mut State, id: &str) {
     if let Some(index) = s
         .selected_interests
         .iter()

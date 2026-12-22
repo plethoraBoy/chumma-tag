@@ -414,4 +414,33 @@ mod tests {
         assert_eq!(state.screen, Screen::Main);
         assert_eq!(state.open_conversation, Some(conversation));
     }
+
+    #[test]
+    fn profile_tab_edits_the_name_bio_and_interests() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Profile;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(
+            rt.find("edit-profile").is_some(),
+            "the edit row opens the form"
+        );
+
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Profile;
+        state.editing_profile = true;
+        state.interests_catalog = vec![models::Interest {
+            id: "coffee".into(),
+            label: "Coffee".into(),
+            emoji: "☕".into(),
+        }];
+        state.selected_interests = vec!["coffee".into()];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("edit-name").is_some());
+        assert!(rt.find("edit-bio").is_some());
+        assert!(rt.find("profile-edit-save").is_some());
+    }
 }
