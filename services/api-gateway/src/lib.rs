@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -36,11 +36,150 @@ const HOP_BY_HOP: &[&str] = &[
     "content-length",
 ];
 
+/// Headers that describe the client's network origin. A client must never be
+/// able to set them: the gateway strips them and writes its own `x-client-ip`.
+const FORWARDING_HEADERS: &[&str] = &["x-client-ip", "x-forwarded-for", "x-real-ip", "forwarded"];
+
+/// A single CIDR block (IPv4 or IPv6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cidr {
+    base: IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (addr, prefix) = raw.trim().split_once('/')?;
+        let base: IpAddr = addr.trim().parse().ok()?;
+        let prefix: u8 = prefix.trim().parse().ok()?;
+        let max = if base.is_ipv4() { 32 } else { 128 };
+        (prefix <= max).then_some(Self { base, prefix })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.base, ip) {
+            (IpAddr::V4(base), IpAddr::V4(ip)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u32::from(base) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(base), IpAddr::V6(ip)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u128::from(base) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Which reverse proxies may influence the client address. Empty (the
+/// default) trusts nobody: the direct peer address is always used.
+#[derive(Clone, Debug, Default)]
+pub struct ProxyTrust {
+    trusted: Vec<Cidr>,
+}
+
+impl ProxyTrust {
+    pub fn parse(list: &str) -> Result<Self, String> {
+        let mut trusted = Vec::new();
+        for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            trusted.push(Cidr::parse(entry).ok_or_else(|| format!("invalid CIDR {entry:?}"))?);
+        }
+        Ok(Self { trusted })
+    }
+
+    pub fn from_env() -> Self {
+        match std::env::var("TRUSTED_PROXY_CIDRS") {
+            Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw).unwrap_or_else(|err| {
+                tracing::warn!(
+                    error = %err,
+                    "invalid TRUSTED_PROXY_CIDRS; trusting no proxy"
+                );
+                Self::default()
+            }),
+            _ => Self::default(),
+        }
+    }
+
+    pub fn is_trusted(&self, ip: IpAddr) -> bool {
+        self.trusted.iter().any(|cidr| cidr.contains(ip))
+    }
+
+    /// The real client address: the direct peer unless it is a trusted proxy,
+    /// in which case the rightmost untrusted hop of `X-Forwarded-For` is used.
+    /// A malformed chain falls back to the last address that parsed (or the
+    /// peer), never to a client-supplied value further left.
+    pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+        if !self.is_trusted(peer) {
+            return peer;
+        }
+        let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) else {
+            return peer;
+        };
+        let mut current = peer;
+        for hop in xff.split(',').rev() {
+            let Ok(ip) = hop.trim().parse::<IpAddr>() else {
+                return current;
+            };
+            current = ip;
+            if !self.is_trusted(ip) {
+                return ip;
+            }
+        }
+        current
+    }
+}
+
+/// Endpoint-specific limits, matched by longest path prefix and keyed by the
+/// trusted client address. Every request is also checked against the general
+/// limiter.
+#[derive(Clone)]
+pub struct RatePolicies {
+    entries: Vec<(String, RateLimiter)>,
+}
+
+impl RatePolicies {
+    pub fn new(entries: Vec<(String, RateLimiter)>) -> Self {
+        let mut entries = entries;
+        entries.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+        Self { entries }
+    }
+
+    pub fn production_defaults() -> Self {
+        let per_minute = |limit: u32| RateLimiter::new(limit, Duration::from_secs(60));
+        Self::new(vec![
+            // OTP is the most abuse-sensitive endpoint.
+            ("/v1/auth/otp".into(), per_minute(6)),
+            ("/v1/auth/refresh".into(), per_minute(30)),
+            ("/v1/auth".into(), per_minute(60)),
+            ("/v1/chat/ws".into(), per_minute(10)),
+            ("/v1/chat".into(), per_minute(120)),
+            ("/v1/discovery".into(), per_minute(120)),
+            ("/v1/matching".into(), per_minute(120)),
+            ("/v1/safety".into(), per_minute(60)),
+            ("/admin".into(), per_minute(60)),
+        ])
+    }
+
+    pub fn check(&self, path: &str, ip: IpAddr) -> bool {
+        self.entries
+            .iter()
+            .find(|(prefix, _)| path == prefix || path.starts_with(&format!("{prefix}/")))
+            .map(|(_, limiter)| limiter.check(ip))
+            .unwrap_or(true)
+    }
+}
+
 #[derive(Clone)]
 pub struct GatewayState {
     /// Longest-prefix-first `(path prefix, upstream base URL)`.
     pub routes: Arc<Vec<(String, String)>>,
     pub rate: RateLimiter,
+    pub limits: RatePolicies,
+    pub proxy: ProxyTrust,
     pub client: reqwest::Client,
     /// `host:port` of the chat service, used by the WebSocket tunnel.
     pub chat_ws: Option<String>,
@@ -53,6 +192,8 @@ impl GatewayState {
         Self {
             routes: Arc::new(routes),
             rate: RateLimiter::new(240, Duration::from_secs(60)),
+            limits: RatePolicies::production_defaults(),
+            proxy: ProxyTrust::default(),
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
@@ -127,12 +268,10 @@ async fn rate_limit(
     if path == "/healthz" || path == "/readyz" {
         return next.run(req).await;
     }
-    if !state.rate.check(addr.ip()) {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Too many requests. Try again in a minute.",
-        );
+    // Keyed on the trusted client address, never on a client-supplied header.
+    let ip = state.proxy.client_ip(addr.ip(), req.headers());
+    if !state.rate.check(ip) || !state.limits.check(path, ip) {
+        return rate_limited_response();
     }
     next.run(req).await
 }
@@ -193,15 +332,34 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
+fn rate_limited_response() -> Response {
+    let mut response = error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Too many requests. Try again in a minute.",
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    response
+}
+
 // ---------------------------------------------------------------------------
 // HTTP proxy
 // ---------------------------------------------------------------------------
 
-async fn proxy(State(state): State<GatewayState>, req: Request) -> Response {
+async fn proxy(
+    State(state): State<GatewayState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
     let path = req.uri().path().to_string();
     let Some(base) = state.upstream_for(&path).map(str::to_string) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "No such endpoint.");
     };
+    // The only address the gateway believes is derived from the trusted peer
+    // chain; it is written below and forwarded to the service.
+    let client_ip = state.proxy.client_ip(addr.ip(), req.headers());
 
     let request_id = req
         .headers()
@@ -237,9 +395,11 @@ async fn proxy(State(state): State<GatewayState>, req: Request) -> Response {
     let mut upstream = state
         .client
         .request(method, url)
-        .header("x-request-id", &request_id);
+        .header("x-request-id", &request_id)
+        .header("x-client-ip", client_ip.to_string());
     for (name, value) in parts.headers.iter() {
         if HOP_BY_HOP.contains(&name.as_str())
+            || FORWARDING_HEADERS.contains(&name.as_str())
             || name == "x-request-id"
             || name == "x-internal-token"
         {
@@ -297,7 +457,11 @@ async fn proxy(State(state): State<GatewayState>, req: Request) -> Response {
 // ---------------------------------------------------------------------------
 
 /// Relay a WebSocket upgrade to the chat service at the TCP level.
-async fn ws_tunnel(State(state): State<GatewayState>, req: Request) -> Response {
+async fn ws_tunnel(
+    State(state): State<GatewayState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let Some(target) = state.chat_ws.clone() else {
@@ -308,6 +472,7 @@ async fn ws_tunnel(State(state): State<GatewayState>, req: Request) -> Response 
         );
     };
     let (mut parts, _body) = req.into_parts();
+    let client_ip = state.proxy.client_ip(addr.ip(), &parts.headers);
     let Some(upgrade) = parts.extensions.remove::<hyper::upgrade::OnUpgrade>() else {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -350,6 +515,7 @@ async fn ws_tunnel(State(state): State<GatewayState>, req: Request) -> Response 
             request.push_str(&format!("{name}: {value}\r\n"));
         }
     }
+    request.push_str(&format!("x-client-ip: {client_ip}\r\n"));
     request.push_str("\r\n");
     if let Err(err) = tcp.write_all(request.as_bytes()).await {
         tracing::warn!(error = %err, "chat ws request write failed");
@@ -482,5 +648,7 @@ pub fn state_from_env() -> GatewayState {
         .ok()
         .filter(|v| !v.is_empty())
         .map(|url| ws_target(&url));
-    GatewayState::new(routes_from_env(), chat_ws)
+    let mut state = GatewayState::new(routes_from_env(), chat_ws);
+    state.proxy = ProxyTrust::from_env();
+    state
 }
