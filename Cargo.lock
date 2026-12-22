@@ -508,6 +508,7 @@ dependencies = [
  "chummatag-contracts",
  "chummatag-database",
  "chummatag-observability",
+ "chummatag-test-utils",
  "hex",
  "hmac 0.12.1",
  "http",

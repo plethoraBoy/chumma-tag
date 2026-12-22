@@ -782,6 +782,16 @@ pub async fn internal_purge(
     Path(user_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut tx = state.pool.begin().await?;
+    // Evidence files live on disk; collect their paths before the rows go.
+    let evidence_paths: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_path FROM trust_safety.report_evidence
+         WHERE submitted_by = $1
+            OR report_id IN (SELECT id FROM trust_safety.reports
+                             WHERE reporter_id = $1 OR target_user_id = $1)",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
     // Appeals cascade with the user's restrictions, but an appeal the user
     // filed against someone else's restriction (impossible today) would not;
     // deleting by user_id first keeps erasure complete either way.
@@ -790,6 +800,12 @@ pub async fn internal_purge(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM trust_safety.restrictions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    // Evidence the user submitted on another person's report is their own data
+    // too; remove it explicitly (access logs cascade).
+    sqlx::query("DELETE FROM trust_safety.report_evidence WHERE submitted_by = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
@@ -806,5 +822,15 @@ pub async fn internal_purge(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+
+    for path in evidence_paths {
+        let file = std::path::PathBuf::from(&state.settings.uploads_dir)
+            .join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        match tokio::fs::remove_file(&file).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!(error = %err, "evidence file removal failed"),
+        }
+    }
     Ok(Json(json!({ "ok": true })))
 }
