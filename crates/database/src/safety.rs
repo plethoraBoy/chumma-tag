@@ -50,3 +50,31 @@ pub async fn blocked_user_ids(pool: &PgPool, user_id: Uuid) -> Result<Vec<Uuid>,
     .fetch_all(pool)
     .await
 }
+
+/// Matching capabilities blocked by a moderation action.
+pub const MATCHING_RESTRICTIONS: &[&str] = &["ban", "suspend", "restrict_matching"];
+
+/// Messaging capabilities blocked by a moderation action.
+pub const MESSAGING_RESTRICTIONS: &[&str] = &["ban", "suspend", "restrict_messaging"];
+
+/// The strongest active restriction for a capability, if any. `ban` and
+/// `suspend` outrank the capability-specific actions. Expired and revoked
+/// restrictions are ignored, so enforcement follows the expiry automatically.
+pub async fn active_restriction(
+    pool: &PgPool,
+    user_id: Uuid,
+    actions: &[&str],
+) -> Result<Option<String>, sqlx::Error> {
+    let actions: Vec<String> = actions.iter().map(|a| a.to_string()).collect();
+    sqlx::query_scalar(
+        "SELECT action FROM trust_safety.restrictions
+         WHERE user_id = $1 AND action = ANY($2)
+           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+         ORDER BY CASE action WHEN 'ban' THEN 0 WHEN 'suspend' THEN 1 ELSE 2 END
+         LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&actions)
+    .fetch_optional(pool)
+    .await
+}

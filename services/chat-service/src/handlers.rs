@@ -364,6 +364,18 @@ pub async fn send_message_core(
             "this conversation is no longer available",
         ));
     }
+    if let Some(action) = chummatag_database::safety::active_restriction(
+        &state.pool,
+        sender,
+        chummatag_database::safety::MESSAGING_RESTRICTIONS,
+    )
+    .await?
+    {
+        tracing::info!(%sender, %action, "restricted account tried to message");
+        return Err(ApiError::forbidden(
+            "your account is currently restricted from messaging",
+        ));
+    }
 
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM messaging.messages
@@ -691,6 +703,18 @@ pub async fn upload_attachment(
     Json(body): Json<AttachmentBody>,
 ) -> ApiResult<Json<AttachmentUploadResponse>> {
     load_conversation(&state.pool, conversation_id, user.user_id).await?;
+    if let Some(action) = chummatag_database::safety::active_restriction(
+        &state.pool,
+        user.user_id,
+        chummatag_database::safety::MESSAGING_RESTRICTIONS,
+    )
+    .await?
+    {
+        tracing::info!(user_id = %user.user_id, %action, "restricted account tried to upload");
+        return Err(ApiError::forbidden(
+            "your account is currently restricted from messaging",
+        ));
+    }
     // Encrypted uploads are opaque: their real type is hidden from the server,
     // so they are stored as generic binary with no mime validation.
     let ext = if body.encrypted {
@@ -808,6 +832,11 @@ pub async fn internal_create_conversation(
     if body.user_a == body.user_b {
         return Err(ApiError::unprocessable(
             "a conversation needs two different users",
+        ));
+    }
+    if chummatag_database::safety::blocks_between(&state.pool, body.user_a, body.user_b).await? {
+        return Err(ApiError::forbidden(
+            "a conversation cannot be created for a blocked pair",
         ));
     }
     let (a, b) = (body.user_a.min(body.user_b), body.user_a.max(body.user_b));

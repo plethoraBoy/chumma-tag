@@ -181,6 +181,18 @@ pub async fn start_session(
     Json(body): Json<StartSessionRequest>,
 ) -> ApiResult<Json<DiscoverySession>> {
     require_adult(&state, user.user_id).await?;
+    if let Some(action) = chummatag_database::safety::active_restriction(
+        &state.pool,
+        user.user_id,
+        chummatag_database::safety::MATCHING_RESTRICTIONS,
+    )
+    .await?
+    {
+        tracing::info!(user_id = %user.user_id, %action, "restricted account tried to discover");
+        return Err(ApiError::forbidden(
+            "your account is currently restricted from discovery",
+        ));
+    }
     let minutes = body
         .duration_minutes
         .unwrap_or(60)

@@ -302,3 +302,32 @@ async fn purge_erases_content_and_closes_conversations() {
     assert_eq!(status, "closed");
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+async fn restricted_peer_cannot_message() {
+    let Some(Setup { db, state, .. }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let conversation_id = open_conversation(&state, a, b).await;
+    sqlx::query(
+        "INSERT INTO trust_safety.restrictions (id, user_id, action, reason, created_by)
+         VALUES ($1, $2, 'restrict_messaging', 'test', $3)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(a)
+    .bind(Uuid::now_v7())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let err = send_message_core(&state, conversation_id, a, text("hi"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Forbidden(_)));
+    // The other participant is unaffected.
+    send_message_core(&state, conversation_id, b, text("hi"))
+        .await
+        .unwrap();
+    db.drop().await.unwrap();
+}
