@@ -49,7 +49,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Tested in matching and chat; discovery now hides an existing pair from crossed-path cards as soon as either side blocks (fixed, `crossed_paths` test). Notifications are user-scoped and carry no sender identity |
 | Moderation restrictions enforced in request paths | matching/chat | Tested: matching decisions (`restricted_users_cannot_decide`), chat send and attachment upload (`restricted_peer_cannot_message`), discovery session start checks active restrictions |
 | E2EE lifecycle, device approval/revocation verified | chat e2ee | Review docs; regression tests |
-| Transparency key pinned in client; checkpoint verified | Rune + chat | Discovered |
+| Transparency key pinned in client; checkpoint verified | Rune + chat | Tested: the client verifies the hash chain, the signed checkpoint and its pin (rewritten history, backwards checkpoints and broken chains are refused); the chat service's log chain has its own tamper-evidence test |
 | Chat/media authorization, limits, quotas, MIME checks | chat handlers | Partially fixed per CRYPTO_REVIEW |
 | Durable account deletion orchestration with per-service acks, retries and status | identity `deletion_jobs`/`deletion_tasks` + worker | Tested (`account_deletion_is_durable_and_revokes_access`) |
 | Per-service erasure completeness (discovery encounters, profile avatar files, chat identifiers/media, matching matches, trust-safety evidence) | service purge handlers | Tested for discovery data model; docs/PRIVACY_RETENTION.md written |
