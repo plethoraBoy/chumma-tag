@@ -26,6 +26,10 @@ pub fn nav_back(state: &mut State) -> bool {
     if state.screen == state::Screen::Emergency {
         state.screen = state::Screen::Main;
         true
+    } else if state.screen == state::Screen::SecurityCenter {
+        state.screen = state::Screen::Main;
+        state.tab = state::Tab::Profile;
+        true
     } else if state.open_conversation.is_some() {
         state.open_conversation = None;
         state.messages.clear();
@@ -174,15 +178,40 @@ mod tests {
     }
 
     #[test]
-    fn profile_tab_shows_the_encryption_backup_controls() {
+    fn profile_tab_links_to_the_security_centre() {
         let mut state = State::default();
         state.screen = Screen::Main;
         state.tab = Tab::Profile;
         let mut rt = runtime(state);
         rt.frame(0.0);
+        assert!(rt.find("security-centre").is_some());
+        assert!(
+            rt.find("backup-passphrase").is_none(),
+            "backup controls live in the Security Centre"
+        );
+    }
+
+    #[test]
+    fn security_centre_shows_passcode_devices_and_backup() {
+        let mut state = State::default();
+        state.screen = Screen::SecurityCenter;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("security-back").is_some());
+        assert!(rt.find("security-overview").is_some());
+        assert!(rt.find("devices-summary").is_some());
         assert!(rt.find("backup-passphrase").is_some());
         assert!(rt.find("export-backup").is_some());
         assert!(rt.find("restore-backup").is_some());
+    }
+
+    #[test]
+    fn back_leaves_the_security_centre_for_the_profile_tab() {
+        let mut state = State::default();
+        state.screen = Screen::SecurityCenter;
+        assert!(nav_back(&mut state));
+        assert_eq!(state.screen, Screen::Main);
+        assert_eq!(state.tab, Tab::Profile);
     }
 
     #[test]

@@ -87,6 +87,7 @@ pub enum Screen {
     ProfileSetup,
     Interests,
     Emergency,
+    SecurityCenter,
     Main,
 }
 

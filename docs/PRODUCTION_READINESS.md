@@ -68,7 +68,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Item | Where | Status |
 |---|---|---|
 | Rune module split without behaviour change | `apps/mobile/rune/src` | Implemented, Tested: `state/` and `screens/` are module trees (largest file now 684 lines, down from 2,684); `cargo check --locked`, fmt and 46 Rune tests pass |
-| Discover/Matches/Chats/Security Centre/Safety/Profile screens real | Rune | Discovered |
+| Discover/Matches/Chats/Security Centre/Safety/Profile screens real | Rune | In progress: Security Centre is a dedicated screen (`screens/security.rs`) with real device/PIN/passcode/keys/backup data and actions; Tested (48 Rune tests). Discover, Matches, Chats, Safety and Profile still to review |
 | Trusted contact + safety check-in persist server-side | contract + Rune + service | Discovered |
 | Real FCM push delivery with outbox/retries | notification service | Discovered |
 | Admin console sections with real data, RBAC, search/pagination | admin service | Discovered |
