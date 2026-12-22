@@ -46,7 +46,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Discovery filters blocks, status, mutual age range | discovery handlers | Partially implemented |
 | Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | Implemented, Tested: server validates target existence, duplicate suppression and conversation membership (reporter and target must be participants); the Rune Report screen offers all categories, optional details and posts the conversation context |
 | Consent-based evidence submission with audit | trust-safety + admin | Discovered |
-| Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Discovered |
+| Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Tested in matching and chat; discovery now hides an existing pair from crossed-path cards as soon as either side blocks (fixed, `crossed_paths` test). Notifications are user-scoped and carry no sender identity |
 | Moderation restrictions enforced in request paths | matching/chat | Discovered |
 | E2EE lifecycle, device approval/revocation verified | chat e2ee | Review docs; regression tests |
 | Transparency key pinned in client; checkpoint verified | Rune + chat | Discovered |
