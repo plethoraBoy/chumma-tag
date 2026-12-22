@@ -328,4 +328,8 @@ async fn shared_rate_limiter_counts_across_instances() {
         second.check("5.6.7.8").await,
         "other clients have their own bucket"
     );
+
+    // Readiness reports the shared store when it is configured.
+    let state = GatewayState::new(vec![], None).with_shared_rate_store(&store);
+    assert_eq!(state.rate.shared_health().await, Some(true));
 }

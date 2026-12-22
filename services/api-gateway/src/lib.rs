@@ -309,6 +309,20 @@ impl RedisLimiter {
             .await
             .map_err(|err| err.to_string())
     }
+
+    /// Round-trip to the shared store, for readiness.
+    pub async fn ping(&self) -> Result<(), String> {
+        let mut conn = self.conn.clone();
+        let reply: String = redis::cmd("PING")
+            .query_async(&mut conn)
+            .await
+            .map_err(|err| err.to_string())?;
+        if reply == "PONG" {
+            Ok(())
+        } else {
+            Err(format!("unexpected PING reply {reply}"))
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -357,6 +371,15 @@ impl RateLimiter {
             None => self.local.hit(&key, self.window),
         };
         count <= u64::from(self.limit)
+    }
+
+    /// `None` for an instance-local limiter; otherwise whether the shared
+    /// store answered.
+    pub async fn shared_health(&self) -> Option<bool> {
+        match &self.shared {
+            Some(shared) => Some(shared.ping().await.is_ok()),
+            None => None,
+        }
     }
 }
 
@@ -415,6 +438,10 @@ async fn readyz(State(state): State<GatewayState>) -> Response {
             Err(_) => (base, false),
         };
         checks.push(json!({ "upstream": name, "ok": ok }));
+    }
+    // A configured shared limiter is a readiness dependency too.
+    if let Some(ok) = state.rate.shared_health().await {
+        checks.push(json!({ "upstream": "rate-limit-store", "ok": ok }));
     }
     let all_ok = checks.iter().all(|c| c["ok"] == true);
     let status = if all_ok {
