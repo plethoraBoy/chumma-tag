@@ -44,7 +44,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Duplicate concurrent matches impossible | matching + DB uniques | Discovered |
 | Unmatch closes conversation | matching handlers | Discovered |
 | Discovery filters blocks, status, mutual age range | discovery handlers | Partially implemented |
-| Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | Discovered |
+| Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | In progress: target existence, duplicate suppression and conversation membership (reporter and target must be participants, via the chat internal API) are validated server-side and Tested; the Rune report UI is still pending |
 | Consent-based evidence submission with audit | trust-safety + admin | Discovered |
 | Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Discovered |
 | Moderation restrictions enforced in request paths | matching/chat | Discovered |

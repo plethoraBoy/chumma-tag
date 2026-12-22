@@ -351,3 +351,11 @@ pub struct DeviceListResponse {
     #[serde(default)]
     pub approval_pin_set: bool,
 }
+
+/// Internal: the participants of a conversation, so another service can
+/// validate a client-supplied conversation id without touching chat's schema.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InternalConversationMembers {
+    pub conversation_id: Uuid,
+    pub user_ids: Vec<Uuid>,
+}

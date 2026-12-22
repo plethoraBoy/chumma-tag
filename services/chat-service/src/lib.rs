@@ -121,6 +121,10 @@ pub fn router(state: AppState) -> Router {
             post(handlers::internal_close_conversation),
         )
         .route(
+            "/internal/conversations/{id}/members",
+            get(handlers::internal_conversation_members),
+        )
+        .route(
             "/internal/users/{id}/data",
             delete(handlers::internal_purge),
         )

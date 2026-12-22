@@ -17,7 +17,7 @@ use chummatag_authentication::AuthUser;
 use chummatag_common::{ApiError, ApiResult};
 use chummatag_contracts::{
     AttachmentUploadResponse, ConversationListResponse, ConversationStarter,
-    ConversationStartersResponse, ConversationSummary, DeviceEnvelope,
+    ConversationStartersResponse, ConversationSummary, DeviceEnvelope, InternalConversationMembers,
     InternalCreateConversationRequest, MarkReadRequest, Message, MessageEnvelope, MessageKind,
     MessageListResponse, PeerSummary, SendMessageRequest,
 };
@@ -1002,6 +1002,22 @@ pub async fn internal_close_conversation(
     }
     tx.commit().await?;
     Ok(Json(json!({ "closed": ids.len() })))
+}
+
+/// Internal: who participates in a conversation, so another service can
+/// validate a client-supplied conversation id without reading chat's schema.
+pub async fn internal_conversation_members(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+) -> ApiResult<Json<InternalConversationMembers>> {
+    let user_ids = participants(&state.pool, conversation_id).await?;
+    if user_ids.is_empty() {
+        return Err(ApiError::not_found("conversation"));
+    }
+    Ok(Json(InternalConversationMembers {
+        conversation_id,
+        user_ids,
+    }))
 }
 
 pub async fn internal_purge(

@@ -230,6 +230,25 @@ pub async fn report(
             ));
         }
     }
+    // A conversation id on a report must belong to the reporter and the
+    // reported person; otherwise a client could attach someone else's chat to
+    // the moderation queue. The chat service is the authority on membership.
+    if let Some(conversation_id) = body.conversation_id {
+        let Some(conversations) = &state.conversations else {
+            return Err(ApiError::unavailable(
+                "conversation validation is not configured",
+            ));
+        };
+        let members = conversations.members(conversation_id).await?;
+        if !members.user_ids.contains(&user.user_id) {
+            return Err(ApiError::forbidden("you are not part of that conversation"));
+        }
+        if !members.user_ids.contains(&body.target_user_id) {
+            return Err(ApiError::unprocessable(
+                "the reported person is not part of that conversation",
+            ));
+        }
+    }
     // Duplicate suppression: one open report per reporter/target/category in a
     // day; the same submission returns the existing report instead of spamming.
     let existing: Option<(Uuid, String)> = sqlx::query_as(
