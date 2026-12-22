@@ -682,3 +682,71 @@ fn successful_block_removes_the_peer_and_closes_the_open_thread() {
     assert!(state.open_conversation.is_none());
     assert!(state.messages.is_empty());
 }
+
+#[test]
+fn check_ins_and_trusted_contacts_follow_server_responses() {
+    let mut state = signed_in();
+    let conversation = Uuid::new_v4();
+    let checkin_id = Uuid::new_v4();
+    let checkin = json!({
+        "id": checkin_id,
+        "conversation_id": conversation,
+        "note": null,
+        "expected_by": chrono::Utc::now() + chrono::Duration::minutes(30),
+        "status": "active",
+        "created_at": chrono::Utc::now(),
+        "resolved_at": null,
+    });
+
+    apply(
+        &mut state,
+        Action::StartCheckIn {
+            conversation_id: conversation,
+        },
+        vec![Ok(response(checkin.clone()))],
+    );
+    assert_eq!(state.check_ins.len(), 1);
+    assert!(state.checkin_for(conversation).is_some());
+
+    // Starting again in the same chat replaces the card, never duplicates it.
+    apply(
+        &mut state,
+        Action::StartCheckIn {
+            conversation_id: conversation,
+        },
+        vec![Ok(response(checkin))],
+    );
+    assert_eq!(state.check_ins.len(), 1);
+
+    apply(
+        &mut state,
+        Action::ResolveCheckIn { id: checkin_id },
+        vec![Ok(response(json!({})))],
+    );
+    assert!(state.check_ins.is_empty());
+
+    let contact_id = Uuid::new_v4();
+    state.trusted_name = TextEdit::new("Mum");
+    state.trusted_phone = TextEdit::new("+91 90000 00001");
+    apply(
+        &mut state,
+        Action::AddTrustedContact,
+        vec![Ok(response(json!({
+            "contacts": [{
+                "id": contact_id,
+                "name": "Mum",
+                "phone": "+91 90000 00001",
+                "created_at": chrono::Utc::now(),
+            }],
+        })))],
+    );
+    assert_eq!(state.trusted_contacts.len(), 1);
+    assert!(state.trusted_name.text.is_empty(), "the form resets");
+
+    apply(
+        &mut state,
+        Action::RemoveTrustedContact { id: contact_id },
+        vec![Ok(response(json!({})))],
+    );
+    assert!(state.trusted_contacts.is_empty());
+}

@@ -25,6 +25,9 @@ impl State {
                 if let Some(me) = self.my_id() {
                     calls.push(PendingCall::get(format!("/v1/chat/users/{me}/devices")));
                 }
+                // The last two calls load the Security Centre's data.
+                calls.push(PendingCall::get("/v1/safety/trusted-contacts"));
+                calls.push(PendingCall::get("/v1/safety/checkins"));
                 self.request(Action::LoadProfileTab, calls)
             }
         }

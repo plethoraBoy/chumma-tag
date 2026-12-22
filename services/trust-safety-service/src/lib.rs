@@ -45,6 +45,22 @@ pub fn router(state: AppState) -> Router {
             "/v1/safety/settings",
             get(handlers::get_settings).patch(handlers::update_settings),
         )
+        .route(
+            "/v1/safety/trusted-contacts",
+            get(handlers::list_trusted_contacts).post(handlers::add_trusted_contact),
+        )
+        .route(
+            "/v1/safety/trusted-contacts/{id}",
+            delete(handlers::remove_trusted_contact),
+        )
+        .route(
+            "/v1/safety/checkins",
+            get(handlers::list_checkins).post(handlers::start_checkin),
+        )
+        .route(
+            "/v1/safety/checkins/{id}/resolve",
+            post(handlers::resolve_checkin),
+        )
         .route("/v1/safety/restrictions", get(handlers::my_restrictions))
         .route(
             "/v1/safety/appeals",

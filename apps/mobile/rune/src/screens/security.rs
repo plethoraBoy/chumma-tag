@@ -182,6 +182,94 @@ pub(super) fn security_center(state: &State, p: &Palette) -> El {
         ));
     column = column.child(overview);
 
+    // Trusted contacts: the people to alert if a check-in is missed.
+    column = column.child(ui::section_label("Trusted contacts", p));
+    let mut trusted = ui::group("trusted-contacts", p);
+    if state.trusted_contacts.is_empty() {
+        trusted = trusted.child(
+            col().w_full().px(18.0).py(14.0).gap(4.0).child(
+                ui::caption(
+                    "Nobody yet. A trusted contact can be alerted if you miss a safety check-in.",
+                    p,
+                )
+                .w_full(),
+            ),
+        );
+    }
+    for contact in &state.trusted_contacts {
+        let id = contact.id;
+        trusted = trusted.child(ui::row_divider(p)).child(ui::setting_row(
+            &format!("trusted-{id}"),
+            &contact.name,
+            Some(contact.phone.as_str()),
+            Some(
+                ui::small_danger("Remove", &format!("trusted-remove-{id}"), p)
+                    .on_press(move |s: &mut State| s.remove_trusted_contact(id)),
+            ),
+            p,
+        ));
+    }
+    if state.trusted_contacts.len() < 3 {
+        trusted = trusted.child(ui::row_divider(p)).child(
+            col()
+                .w_full()
+                .px(18.0)
+                .py(14.0)
+                .gap(10.0)
+                .child(
+                    ui::field(&state.trusted_name, "trusted-name", "Name", "e.g. Mum", p)
+                        .on_edit(|s: &mut State| &mut s.trusted_name),
+                )
+                .child(
+                    ui::field(
+                        &state.trusted_phone,
+                        "trusted-phone",
+                        "Phone",
+                        "With country code",
+                        p,
+                    )
+                    .on_edit(|s: &mut State| &mut s.trusted_phone),
+                )
+                .child(
+                    ui::secondary_button("Add trusted contact", "trusted-add", p)
+                        .on_press(|s: &mut State| s.add_trusted_contact()),
+                ),
+        );
+    }
+    column = column.child(trusted);
+
+    // Running safety check-ins, including ones started from a chat.
+    column = column.child(ui::section_label("Safety check-ins", p));
+    let mut checkins = ui::group("safety-checkins", p);
+    if state.check_ins.is_empty() {
+        checkins = checkins.child(ui::setting_row(
+            "checkins-empty",
+            "No running check-ins",
+            Some("Start one from a chat's options."),
+            None,
+            p,
+        ));
+    }
+    for checkin in &state.check_ins {
+        let id = checkin.id;
+        let due = format!("Due by {}", checkin.expected_by.format("%H:%M UTC"));
+        checkins = checkins.child(ui::row_divider(p)).child(ui::setting_row(
+            &format!("running-{id}"),
+            if checkin.status == "overdue" {
+                "Overdue check-in"
+            } else {
+                "Active check-in"
+            },
+            Some(due.as_str()),
+            Some(
+                ui::small_button("I'm safe", &format!("checkin-safe-{id}"), p)
+                    .on_press(move |s: &mut State| s.resolve_checkin(id, true)),
+            ),
+            p,
+        ));
+    }
+    column = column.child(checkins);
+
     // App lock: passcode.
     column = column.child(ui::section_label("App lock", p));
     let mut passcode = ui::group("passcode-group", p);

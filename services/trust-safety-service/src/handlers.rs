@@ -12,11 +12,13 @@ use uuid::Uuid;
 use chummatag_authentication::AuthUser;
 use chummatag_common::{ApiError, ApiResult};
 use chummatag_contracts::{
-    AppealListResponse, AppealRequest, AppealView, BlockCheckResponse, BlockRequest, BlockedUser,
-    BlockedUsersResponse, CreateRestrictionAdminRequest, EvidenceSubmitRequest, EvidenceSubmitted,
-    ModerationReport, MyReportView, MyReportsResponse, ReportAcknowledged, ReportRequest,
-    ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionListResponse, RestrictionView,
-    SafetySettings, UpdateSafetySettingsRequest,
+    AddTrustedContactRequest, AppealListResponse, AppealRequest, AppealView, BlockCheckResponse,
+    BlockRequest, BlockedUser, BlockedUsersResponse, CreateRestrictionAdminRequest,
+    EvidenceSubmitRequest, EvidenceSubmitted, ModerationReport, MyReportView, MyReportsResponse,
+    ReportAcknowledged, ReportRequest, ResolveAppealAdminRequest, ResolveCheckInRequest,
+    ResolveReportAdminRequest, RestrictionListResponse, RestrictionView, SafetyCheckIn,
+    SafetyCheckInsResponse, SafetySettings, StartCheckInRequest, TrustedContact,
+    TrustedContactsResponse, UpdateSafetySettingsRequest,
 };
 
 use crate::AppState;
@@ -457,6 +459,221 @@ pub async fn update_settings(
 }
 
 // ---------------------------------------------------------------------------
+// Trusted contacts and safety check-ins
+// ---------------------------------------------------------------------------
+
+/// A user may nominate at most this many trusted contacts.
+pub const MAX_TRUSTED_CONTACTS: i64 = 3;
+/// Bounds of a check-in window, in minutes.
+pub const MIN_CHECKIN_MINUTES: i32 = 5;
+pub const MAX_CHECKIN_MINUTES: i32 = 24 * 60;
+
+type TrustedContactRow = (Uuid, String, String, DateTime<Utc>);
+
+fn trusted_contact_from_row(row: TrustedContactRow) -> TrustedContact {
+    TrustedContact {
+        id: row.0,
+        name: row.1,
+        phone: row.2,
+        created_at: row.3,
+    }
+}
+
+async fn trusted_contacts_for(
+    pool: &sqlx::postgres::PgPool,
+    user_id: Uuid,
+) -> ApiResult<TrustedContactsResponse> {
+    let rows: Vec<TrustedContactRow> = sqlx::query_as(
+        "SELECT id, name, phone, created_at FROM trust_safety.trusted_contacts
+         WHERE user_id = $1 ORDER BY created_at",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(TrustedContactsResponse {
+        contacts: rows.into_iter().map(trusted_contact_from_row).collect(),
+    })
+}
+
+pub async fn list_trusted_contacts(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<TrustedContactsResponse>> {
+    Ok(Json(trusted_contacts_for(&state.pool, user.user_id).await?))
+}
+
+pub async fn add_trusted_contact(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<AddTrustedContactRequest>,
+) -> ApiResult<Json<TrustedContactsResponse>> {
+    let name = body.name.trim();
+    let phone = body.phone.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(ApiError::unprocessable(
+            "a trusted contact needs a name of 1 to 80 characters",
+        ));
+    }
+    let phone_ok = (6..=24).contains(&phone.chars().count())
+        && phone
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')'));
+    if !phone_ok {
+        return Err(ApiError::unprocessable(
+            "enter a phone number with 6 to 24 digits",
+        ));
+    }
+    let mut tx = state.pool.begin().await?;
+    // Serialize per user so two requests cannot both pass the cap check.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(user.user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM trust_safety.trusted_contacts WHERE user_id = $1")
+            .bind(user.user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if count >= MAX_TRUSTED_CONTACTS {
+        return Err(ApiError::unprocessable(
+            "you can have at most 3 trusted contacts",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO trust_safety.trusted_contacts (id, user_id, name, phone)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user.user_id)
+    .bind(name)
+    .bind(phone)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(trusted_contacts_for(&state.pool, user.user_id).await?))
+}
+
+pub async fn remove_trusted_contact(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<TrustedContactsResponse>> {
+    sqlx::query("DELETE FROM trust_safety.trusted_contacts WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(trusted_contacts_for(&state.pool, user.user_id).await?))
+}
+
+type CheckInRow = (
+    Uuid,
+    Uuid,
+    Option<String>,
+    DateTime<Utc>,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+);
+
+fn checkin_from_row(row: CheckInRow) -> SafetyCheckIn {
+    SafetyCheckIn {
+        id: row.0,
+        conversation_id: row.1,
+        note: row.2,
+        expected_by: row.3,
+        status: row.4,
+        created_at: row.5,
+        resolved_at: row.6,
+    }
+}
+
+/// "overdue" is derived from the server clock when the row is read, so a
+/// client can never extend its own deadline.
+const CHECKIN_SELECT: &str = "id, conversation_id, note, expected_by,
+    CASE WHEN status = 'active' AND expected_by < now() THEN 'overdue' ELSE status END,
+    created_at, resolved_at";
+
+pub async fn list_checkins(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<SafetyCheckInsResponse>> {
+    let rows: Vec<CheckInRow> = sqlx::query_as(&format!(
+        "SELECT {CHECKIN_SELECT} FROM trust_safety.safety_checkins
+         WHERE user_id = $1 AND status = 'active' ORDER BY expected_by"
+    ))
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(SafetyCheckInsResponse {
+        check_ins: rows.into_iter().map(checkin_from_row).collect(),
+    }))
+}
+
+pub async fn start_checkin(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<StartCheckInRequest>,
+) -> ApiResult<Json<SafetyCheckIn>> {
+    if !(MIN_CHECKIN_MINUTES..=MAX_CHECKIN_MINUTES).contains(&body.duration_minutes) {
+        return Err(ApiError::unprocessable(
+            "choose a check-in between 5 minutes and 24 hours",
+        ));
+    }
+    let note = body
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty());
+    if note.is_some_and(|note| note.chars().count() > 500) {
+        return Err(ApiError::unprocessable("the check-in note is too long"));
+    }
+    let row: Option<CheckInRow> = sqlx::query_as(&format!(
+        "INSERT INTO trust_safety.safety_checkins
+            (id, user_id, conversation_id, note, expected_by)
+         VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))
+         ON CONFLICT (user_id, conversation_id) WHERE status = 'active' DO NOTHING
+         RETURNING {CHECKIN_SELECT}"
+    ))
+    .bind(Uuid::new_v4())
+    .bind(user.user_id)
+    .bind(body.conversation_id)
+    .bind(note)
+    .bind(body.duration_minutes)
+    .fetch_optional(&state.pool)
+    .await?;
+    let row =
+        row.ok_or_else(|| ApiError::conflict("a check-in is already running for this chat"))?;
+    Ok(Json(checkin_from_row(row)))
+}
+
+pub async fn resolve_checkin(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ResolveCheckInRequest>,
+) -> ApiResult<Json<SafetyCheckIn>> {
+    if body.status != "safe" && body.status != "cancelled" {
+        return Err(ApiError::unprocessable(
+            "status must be 'safe' or 'cancelled'",
+        ));
+    }
+    let row: Option<CheckInRow> = sqlx::query_as(&format!(
+        "UPDATE trust_safety.safety_checkins
+         SET status = $3, resolved_at = now()
+         WHERE id = $1 AND user_id = $2 AND status = 'active'
+         RETURNING {CHECKIN_SELECT}"
+    ))
+    .bind(id)
+    .bind(user.user_id)
+    .bind(&body.status)
+    .fetch_optional(&state.pool)
+    .await?;
+    let row = row.ok_or_else(|| ApiError::not_found("check-in"))?;
+    Ok(Json(checkin_from_row(row)))
+}
+
+// ---------------------------------------------------------------------------
 // Restrictions and appeals (user-facing)
 // ---------------------------------------------------------------------------
 
@@ -844,6 +1061,14 @@ pub async fn internal_purge(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM trust_safety.safety_settings WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.trusted_contacts WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM trust_safety.safety_checkins WHERE user_id = $1")
         .bind(user_id)
         .execute(&mut *tx)
         .await?;

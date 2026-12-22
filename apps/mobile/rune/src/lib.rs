@@ -320,4 +320,57 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find(&key).is_some());
     }
+
+    #[test]
+    fn security_centre_lists_trusted_contacts_and_running_checkins() {
+        let mut state = State::default();
+        state.screen = Screen::SecurityCenter;
+        let contact_id = uuid::Uuid::new_v4();
+        let checkin_id = uuid::Uuid::new_v4();
+        state.trusted_contacts = vec![models::TrustedContact {
+            id: contact_id,
+            name: "Mum".into(),
+            phone: "+91 90000 00001".into(),
+            created_at: chrono::Utc::now(),
+        }];
+        state.check_ins = vec![models::SafetyCheckIn {
+            id: checkin_id,
+            conversation_id: uuid::Uuid::new_v4(),
+            note: None,
+            expected_by: chrono::Utc::now() + chrono::Duration::minutes(30),
+            status: "active".into(),
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+        }];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("trusted-name").is_some());
+        assert!(rt.find("trusted-add").is_some());
+        assert!(rt.find(&format!("trusted-remove-{contact_id}")).is_some());
+        assert!(rt.find(&format!("running-{checkin_id}")).is_some());
+        assert!(rt.find(&format!("checkin-safe-{checkin_id}")).is_some());
+    }
+
+    #[test]
+    fn a_running_checkin_shows_in_its_chat_thread() {
+        let mut state = State::default();
+        state.screen = Screen::Main;
+        state.tab = Tab::Chats;
+        let conversation = uuid::Uuid::new_v4();
+        state.open_conversation = Some(conversation);
+        state.check_ins = vec![models::SafetyCheckIn {
+            id: uuid::Uuid::new_v4(),
+            conversation_id: conversation,
+            note: None,
+            expected_by: chrono::Utc::now() + chrono::Duration::minutes(30),
+            status: "active".into(),
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+        }];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("checkin").is_some());
+        assert!(rt.find("checkin-ok").is_some());
+        assert!(rt.find("checkin-cancel").is_some());
+    }
 }
