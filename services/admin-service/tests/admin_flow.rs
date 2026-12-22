@@ -524,6 +524,30 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
         session::load(&db.pool, &session_token).await.unwrap().is_none(),
         "recovery revokes the existing session"
     );
+
+    let old_login = login(
+        State(_state.clone()),
+        HeaderMap::new(),
+        Form(LoginForm {
+            email: email.into(),
+            password: "ChangeMe-Admin-1!".into(),
+            mfa_code: old_code,
+        }),
+    )
+    .await;
+    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED, "old MFA cannot log in");
+    let new_login = login(
+        State(_state.clone()),
+        HeaderMap::new(),
+        Form(LoginForm {
+            email: email.into(),
+            password: "ChangeMe-Admin-1!".into(),
+            mfa_code: new_code,
+        }),
+    )
+    .await;
+    assert_eq!(new_login.status(), StatusCode::SEE_OTHER, "new MFA can log in");
+
     assert_ne!(reset.secret, before, "the secret rotates");
     assert_eq!(reset.sessions_revoked, 1);
 
