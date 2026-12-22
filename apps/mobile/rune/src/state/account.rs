@@ -207,6 +207,45 @@ impl State {
         self.flash = Some("Passcode removed.".into());
     }
 
+    /// Open the Profile editor, prefilled with the loaded profile. The
+    /// interest catalog is fetched once if onboarding never loaded it.
+    pub fn begin_profile_edit(&mut self) {
+        self.editing_profile = true;
+        if let Some(profile) = self.profile.as_ref().and_then(|me| me.profile.as_ref()) {
+            self.display_name = TextEdit::new(profile.display_name.clone());
+            self.bio = TextEdit::new(profile.bio.clone());
+            self.selected_interests = profile.interests.clone();
+        }
+        if self.interests_catalog.is_empty() {
+            self.request(
+                Action::LoadInterests,
+                vec![PendingCall::get("/v1/profile/interests")],
+            );
+        }
+    }
+
+    pub fn cancel_profile_edit(&mut self) {
+        self.editing_profile = false;
+    }
+
+    /// Persist name, bio and interests, then close the editor.
+    pub fn save_profile_edit(&mut self) {
+        let display_name = self.display_name.text.trim().to_string();
+        if display_name.len() < 2 {
+            self.error = Some("Pick a display name (2+ characters).".into());
+            return;
+        }
+        let bio = self.bio.text.trim().to_string();
+        let interests = self.selected_interests.clone();
+        self.request(
+            Action::UpdateProfileDetails,
+            vec![PendingCall::put(
+                "/v1/profile/me",
+                json!({ "display_name": display_name, "bio": bio, "interests": interests }),
+            )],
+        );
+    }
+
     pub fn unlock_with_passcode(&mut self) {
         let entered = self.passcode_input.text.trim().to_string();
         if Some(entered.as_str()) == self.passcode.as_deref() {

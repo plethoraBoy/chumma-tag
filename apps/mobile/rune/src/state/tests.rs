@@ -773,3 +773,38 @@ fn a_sent_report_closes_the_form_and_returns_to_the_chat() {
     assert!(state.report_details.text.is_empty());
     assert!(state.flash.is_some());
 }
+
+#[test]
+fn saving_profile_details_updates_the_profile_and_closes_the_editor() {
+    let mut state = signed_in();
+    state.editing_profile = true;
+    apply(
+        &mut state,
+        Action::UpdateProfileDetails,
+        vec![Ok(response(json!({
+            "profile": {
+                "user_id": Uuid::new_v4(),
+                "display_name": "Aria",
+                "bio": "hi",
+                "interests": ["coffee"],
+            },
+            "preferences": null,
+            "onboarding": {
+                "needs_birthdate": false,
+                "needs_profile": false,
+                "needs_interests": false,
+                "needs_preferences": false,
+            },
+        })))],
+    );
+    assert!(!state.editing_profile, "the editor closes");
+    assert_eq!(
+        state
+            .profile
+            .as_ref()
+            .and_then(|me| me.profile.as_ref())
+            .map(|profile| profile.display_name.as_str()),
+        Some("Aria")
+    );
+    assert!(state.flash.is_some());
+}

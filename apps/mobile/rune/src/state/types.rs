@@ -190,6 +190,8 @@ pub enum Action {
         peer_id: Uuid,
         conversation_id: Uuid,
     },
+    /// Save edited profile details from the Profile tab.
+    UpdateProfileDetails,
     Logout,
     DeleteAccount,
 }

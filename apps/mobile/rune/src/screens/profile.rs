@@ -47,6 +47,96 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
     }
     column = column.child(me_card);
 
+    // Your details: edit the name, bio and interests shown after a mutual tag.
+    column = column.child(ui::section_label("Your details", p));
+    if state.editing_profile {
+        let mut editor = ui::group("profile-editor", p).child(
+            col()
+                .w_full()
+                .px(18.0)
+                .py(14.0)
+                .gap(10.0)
+                .child(
+                    ui::field(&state.display_name, "edit-name", "Display name", "Aria", p)
+                        .on_edit(|s: &mut State| &mut s.display_name),
+                )
+                .child(
+                    ui::field_tall(
+                        &state.bio,
+                        "edit-bio",
+                        "Short bio",
+                        "Coffee, live music, long walks.",
+                        p,
+                    )
+                    .on_edit(|s: &mut State| &mut s.bio),
+                )
+                .child(ui::micro("Interests", p)),
+        );
+        if state.interests_catalog.is_empty() {
+            editor = editor.child(ui::setting_row(
+                "interests-loading",
+                "Interests",
+                Some("Loading the catalog…"),
+                None,
+                p,
+            ));
+        } else {
+            let entries: Vec<(String, String)> = state
+                .interests_catalog
+                .iter()
+                .map(|interest| {
+                    (
+                        interest.id.clone(),
+                        format!("{} {}", interest.emoji, interest.label),
+                    )
+                })
+                .collect();
+            for pair in entries.chunks(2) {
+                let mut line = row().w_full().gap(8.0).px(18.0);
+                for (id, label) in pair {
+                    let selected = state.selected_interests.contains(id);
+                    let id = id.clone();
+                    line = line.child(
+                        ui::chip(label.clone(), selected, p)
+                            .on_press(move |s: &mut State| toggle_interest(s, &id)),
+                    );
+                }
+                editor = editor.child(line);
+            }
+        }
+        editor = editor.child(
+            row()
+                .w_full()
+                .px(18.0)
+                .pb(14.0)
+                .gap(8.0)
+                .child(
+                    ui::secondary_button("Cancel", "profile-edit-cancel", p)
+                        .grow(1.0)
+                        .on_press(|s: &mut State| s.cancel_profile_edit()),
+                )
+                .child(
+                    ui::primary_button("Save", "profile-edit-save", p)
+                        .grow(1.0)
+                        .on_press(|s: &mut State| s.save_profile_edit()),
+                ),
+        );
+        column = column.child(editor);
+    } else {
+        column = column.child(
+            ui::group("profile-details", p).child(
+                ui::setting_row(
+                    "edit-profile",
+                    "Edit profile",
+                    Some("Name, bio and interests"),
+                    Some(icon(&ui::ICON_CHEVRON_RIGHT, 16.0).color(p.faint)),
+                    p,
+                )
+                .on_press(|s: &mut State| s.begin_profile_edit()),
+            ),
+        );
+    }
+
     // Discovery.
     column = column.child(ui::section_label("Discovery", p));
     let mut discovery = ui::group("discovery", p);

@@ -94,6 +94,8 @@ pub struct State {
     /// Report form: the chosen category (contract value) and details.
     pub report_category: String,
     pub report_details: TextEdit,
+    /// Whether the Profile tab is editing the user's own details.
+    pub editing_profile: bool,
 
     // Sign-in / onboarding forms.
     pub phone: TextEdit,
@@ -186,6 +188,7 @@ impl Default for State {
             trusted_phone: TextEdit::new(""),
             report_category: "harassment".into(),
             report_details: TextEdit::new(""),
+            editing_profile: false,
             phone: TextEdit::new(""),
             otp: TextEdit::new(""),
             birthdate: TextEdit::new(""),
