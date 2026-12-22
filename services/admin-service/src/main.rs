@@ -4,11 +4,30 @@ use std::sync::Arc;
 use chummatag_admin::backend::{
     HttpIdentityAdmin, HttpModerationApi, IdentityAdmin, ModerationApi,
 };
-use chummatag_admin::{bootstrap, AppState};
+use chummatag_admin::{bootstrap, recovery, AppState};
 use chummatag_config::Settings;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(parsed) = recovery::parse_reset_args(&args) {
+        let (email, confirmed) = parsed.map_err(anyhow::Error::msg)?;
+        if !confirmed {
+            anyhow::bail!("resetting MFA revokes that admin's sessions; re-run with --yes");
+        }
+        let settings = Settings::load()?;
+        let pool = chummatag_database::connect(&settings).await?;
+        let reset = recovery::reset_admin_mfa(&pool, &email).await?;
+        // Printed once on stdout: enroll this secret in the authenticator now.
+        println!("MFA reset for {}", reset.email);
+        println!("New secret (base32): {}", reset.secret);
+        println!(
+            "otpauth://totp/ChummaTag:{}?secret={}&issuer=ChummaTag",
+            reset.email, reset.secret
+        );
+        println!("Sessions revoked: {}", reset.sessions_revoked);
+        return Ok(());
+    }
     let settings = Settings::load()?;
     chummatag_observability::init("admin-service", &settings.log_level);
     let port = settings.port("admin-service", 8088);

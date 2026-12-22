@@ -295,22 +295,32 @@ async fn login_inner(
         return Err("Invalid email, password or code.".into());
     }
 
-    // A TOTP code is single-use: the matched step must be strictly newer than
-    // the last one consumed. The conditional update makes replay-proofing
-    // atomic under concurrent logins.
+    // Consume the TOTP step and create the session in one transaction.
+    // Matching the secret again closes the race where an offline recovery
+    // rotates MFA after the password/TOTP read but before this update. The
+    // transaction also ensures recovery cannot revoke sessions and then have
+    // a pre-recovery login insert a fresh session after that revocation.
     let step = mfa_step.expect("checked above");
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| "Something went wrong.".to_string())?;
     let updated = sqlx::query(
         "UPDATE platform.admin_accounts
          SET failed_attempts = 0, locked_until = NULL, last_login_at = now(),
              mfa_last_used_step = $2
-         WHERE id = $1 AND (mfa_last_used_step IS NULL OR mfa_last_used_step < $2)",
+         WHERE id = $1 AND mfa_secret = $3
+           AND (mfa_last_used_step IS NULL OR mfa_last_used_step < $2)",
     )
     .bind(admin_id)
     .bind(step)
-    .execute(&state.pool)
+    .bind(&mfa_secret)
+    .execute(&mut *tx)
     .await
     .map_err(|_| "Something went wrong.".to_string())?;
     if updated.rows_affected() == 0 {
+        let _ = tx.rollback().await;
         record_login_attempt(&state.pool, ip.as_deref(), &email_hash, false).await;
         let _ = audit(
             &state.pool,
@@ -318,22 +328,25 @@ async fn login_inner(
             &email,
             "admin.login_rejected",
             None,
-            json!({ "reason": "totp_replay" }),
+            json!({ "reason": "totp_replay_or_mfa_reset" }),
         )
         .await;
-        return Err("That authenticator code was already used. Wait for the next code.".into());
+        return Err(
+            "That authenticator code is no longer valid. Wait for the next code and try again."
+                .into(),
+        );
     }
+    let (_, cookie) =
+        session::create_session_in_tx(&mut tx, admin_id, state.settings.app_env.is_production())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "admin session insert failed");
+                "Something went wrong.".to_string()
+            })?;
+    tx.commit()
+        .await
+        .map_err(|_| "Something went wrong.".to_string())?;
     record_login_attempt(&state.pool, ip.as_deref(), &email_hash, true).await;
-    let (_, cookie) = session::create_session(
-        &state.pool,
-        admin_id,
-        state.settings.app_env.is_production(),
-    )
-    .await
-    .map_err(|err| {
-        tracing::error!(error = %err, "admin session insert failed");
-        "Something went wrong.".to_string()
-    })?;
     let _ = audit(
         &state.pool,
         admin_id,

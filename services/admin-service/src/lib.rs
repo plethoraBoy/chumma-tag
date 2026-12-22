@@ -5,6 +5,7 @@ pub mod backend;
 pub mod bootstrap;
 pub mod handlers;
 pub mod html;
+pub mod recovery;
 pub mod session;
 
 use std::sync::Arc;

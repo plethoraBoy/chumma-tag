@@ -69,9 +69,11 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, value)| value.to_string())
 }
 
-/// Insert a session row and return `(raw token, cookie header value)`.
-pub async fn create_session(
-    pool: &sqlx::PgPool,
+/// Insert a session inside the caller's transaction. Login uses this so
+/// MFA verification, replay-step consumption and session creation commit as
+/// one unit; offline MFA recovery therefore cannot race a late session insert.
+pub async fn create_session_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     admin_id: Uuid,
     secure_cookie: bool,
 ) -> Result<(String, String), sqlx::Error> {
@@ -84,7 +86,7 @@ pub async fn create_session(
     .bind(admin_id)
     .bind(hash_token(&token))
     .bind(SESSION_TTL_HOURS.to_string())
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     let cookie = format!(
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
@@ -92,6 +94,18 @@ pub async fn create_session(
         if secure_cookie { "; Secure" } else { "" }
     );
     Ok((token, cookie))
+}
+
+/// Insert a session row and return `(raw token, cookie header value)`.
+pub async fn create_session(
+    pool: &sqlx::PgPool,
+    admin_id: Uuid,
+    secure_cookie: bool,
+) -> Result<(String, String), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let session = create_session_in_tx(&mut tx, admin_id, secure_cookie).await?;
+    tx.commit().await?;
+    Ok(session)
 }
 
 pub async fn revoke_session(pool: &sqlx::PgPool, token: &str) -> Result<(), sqlx::Error> {

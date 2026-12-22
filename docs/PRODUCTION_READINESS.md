@@ -32,7 +32,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Unknown APP_ENV / AUTH_MODE rejected (fail closed) | `crates/config` | Tested |
 | Production rejects weak/default secrets, dev MFA seeds, dev OTP | `crates/config`, admin bootstrap | Tested |
 | Admin TOTP replay prevention + login throttling + audit | `services/admin-service` | Implemented (replay atomic; per-IP throttle) |
-| Admin MFA recovery procedure | `services/admin-service` | Discovered |
+| Admin MFA recovery procedure | `services/admin-service` | Implemented, Tested: offline `admin-service reset-mfa --email … --yes` rotates the secret, clears lockout, revokes sessions and audits the reset (`admin_flow` test) |
 
 ## P1 - one-to-one enforcement, safety, E2EE, chat/media, deletion, infra
 
