@@ -21,6 +21,7 @@ use sqlx::postgres::PgPool;
 pub mod scopes {
     pub const BLOCK_READ: &str = "trust:block:read";
     pub const MODERATION: &str = "trust:moderation";
+    pub const EVIDENCE_READ: &str = "trust:evidence:read";
     pub const PURGE: &str = "trust:purge";
 }
 
@@ -80,7 +81,10 @@ pub fn router(state: AppState) -> Router {
     let internal_auth = InternalAuth::from_settings(
         &state.settings,
         &[
-            ("admin-service", &[scopes::MODERATION]),
+            (
+                "admin-service",
+                &[scopes::MODERATION, scopes::EVIDENCE_READ],
+            ),
             ("identity-service", &[scopes::PURGE]),
             // No caller consumes block checks over HTTP yet; matching and
             // chat enforce blocks through their own data paths.
@@ -97,6 +101,7 @@ pub fn router(state: AppState) -> Router {
     .merge(with_internal_scope(
         Router::new()
             .route("/internal/reports", get(handlers::internal_list_reports))
+            .route("/internal/reports/{id}", get(handlers::internal_get_report))
             .route(
                 "/internal/reports/{id}/resolve",
                 post(handlers::internal_resolve_report),
@@ -116,6 +121,19 @@ pub fn router(state: AppState) -> Router {
             ),
         &internal_auth,
         scopes::MODERATION,
+    ))
+    .merge(with_internal_scope(
+        Router::new()
+            .route(
+                "/internal/reports/{id}/evidence",
+                get(handlers::internal_report_evidence),
+            )
+            .route(
+                "/internal/evidence/{id}",
+                get(handlers::internal_evidence_content),
+            ),
+        &internal_auth,
+        scopes::EVIDENCE_READ,
     ))
     .merge(with_internal_scope(
         Router::new().route(

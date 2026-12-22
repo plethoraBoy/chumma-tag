@@ -9,18 +9,19 @@ use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_common::ApiError;
 use chummatag_contracts::{
     AddTrustedContactRequest, AppealRequest, BlockRequest, CreateRestrictionAdminRequest,
-    InternalConversationMembers, ReportCategory, ReportRequest, ResolveAppealAdminRequest,
-    ResolveCheckInRequest, ResolveReportAdminRequest, RestrictionRequest, StartCheckInRequest,
-    UpdateSafetySettingsRequest,
+    EvidenceSubmitRequest, InternalConversationMembers, ReportCategory, ReportRequest,
+    ResolveAppealAdminRequest, ResolveCheckInRequest, ResolveReportAdminRequest,
+    RestrictionRequest, StartCheckInRequest, UpdateSafetySettingsRequest,
 };
 use chummatag_platform_adapters::{ConversationLookup, MatchCloser};
 use chummatag_test_utils::TestDb;
 use chummatag_trust_safety::handlers::{
     add_trusted_contact, appeal, block, get_settings, internal_block_check,
-    internal_create_restriction, internal_list_reports, internal_purge, internal_resolve_appeal,
+    internal_create_restriction, internal_evidence_content, internal_get_report,
+    internal_list_reports, internal_purge, internal_report_evidence, internal_resolve_appeal,
     internal_resolve_report, list_blocks, list_checkins, list_trusted_contacts, my_restrictions,
-    remove_trusted_contact, report, resolve_checkin, start_checkin, unblock, update_settings,
-    AdminListQuery,
+    remove_trusted_contact, report, resolve_checkin, start_checkin, submit_evidence, unblock,
+    update_settings, AdminListQuery, EvidenceAccessQuery,
 };
 use chummatag_trust_safety::AppState;
 use uuid::Uuid;
@@ -761,6 +762,147 @@ async fn a_report_conversation_must_include_the_reporter_and_target() {
     .await
     .unwrap_err();
     assert!(matches!(unknown, ApiError::NotFound(_)));
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
+    use base64::Engine as _;
+
+    let Some((db, state, _)) = setup().await else {
+        return;
+    };
+    let (a, b) = (new_user(&state.pool).await, new_user(&state.pool).await);
+    let report_id = report(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::Json(ReportRequest {
+            target_user_id: b,
+            category: ReportCategory::Harassment,
+            details: Some("threats".into()),
+            conversation_id: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .0
+    .report_id;
+
+    let body = |mime: &str, consent: bool| EvidenceSubmitRequest {
+        mime: mime.into(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(b"hello evidence"),
+        consent_shared: consent,
+    };
+
+    // Consent is mandatory, and only the reporter's own report accepts it.
+    let no_consent = submit_evidence(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::extract::Path(report_id),
+        axum::Json(body("text/plain", false)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(no_consent, ApiError::Unprocessable(_)));
+    let not_mine = submit_evidence(
+        axum::extract::State(state.clone()),
+        auth(b),
+        axum::extract::Path(report_id),
+        axum::Json(body("text/plain", true)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(not_mine, ApiError::NotFound(_)));
+    let bad_type = submit_evidence(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::extract::Path(report_id),
+        axum::Json(body("application/pdf", true)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(bad_type, ApiError::Unprocessable(_)));
+
+    let submitted = submit_evidence(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::extract::Path(report_id),
+        axum::Json(body("text/plain", true)),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(submitted.sha256.len(), 64);
+
+    // Moderators see metadata only.
+    let listed = internal_report_evidence(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(report_id),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, submitted.evidence_id);
+    assert_eq!(listed[0].submitted_by, a);
+    assert_eq!(listed[0].mime, "text/plain");
+
+    // Reading the bytes records who did it in the chain of custody.
+    let moderator = Uuid::new_v4();
+    let response = internal_evidence_content(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(submitted.evidence_id),
+        axum::extract::Query(EvidenceAccessQuery {
+            actor_id: moderator,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "text/plain"
+    );
+    assert_eq!(
+        response.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"hello evidence");
+    let (action, actor): (String, Uuid) = sqlx::query_as(
+        "SELECT action, actor_id FROM trust_safety.evidence_access_logs
+         WHERE evidence_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(submitted.evidence_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(action, "viewed");
+    assert_eq!(actor, moderator);
+
+    // Unknown evidence is a 404, never a custody event.
+    let unknown = internal_evidence_content(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(Uuid::new_v4()),
+        axum::extract::Query(EvidenceAccessQuery {
+            actor_id: moderator,
+        }),
+    )
+    .await;
+    assert!(matches!(unknown, Err(ApiError::NotFound(_))));
+
+    // The console's report detail lookup returns the same report.
+    let detail = internal_get_report(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(report_id),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(detail.id, report_id);
+    assert_eq!(detail.target_user_id, b);
 
     db.drop().await.unwrap();
 }

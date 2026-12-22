@@ -3,8 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
 use axum::extract::{Extension, Form, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html as AxumHtml, IntoResponse, Redirect, Response};
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
@@ -592,7 +593,7 @@ fn report_row(admin: &AdminUser, report: &ModerationReport) -> String {
     let status = format!("{} {}", badge(&report.status), badge(&report.severity));
     format!(
         r#"<tr>
-<td><a href="/admin/users/{target}">{target}</a><div class="muted">{id}</div></td>
+<td><a href="/admin/users/{target}">{target}</a><div class="muted"><a href="/admin/reports/{id}">Details</a></div></td>
 <td>{category}<div class="muted">{details}</div></td>
 <td>{status}</td>
 <td class="muted">{created}</td>
@@ -684,6 +685,129 @@ pub async fn reports(
         pager = pager("/admin/reports", &status, &search, page, has_next),
     );
     Ok(html::page("Reports", &admin, &body).into_response())
+}
+
+/// One report with its evidence metadata.
+pub async fn report_detail(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminUser>,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AdminError> {
+    let Some(api) = &state.moderation else {
+        return Err(AdminError::Page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Trust & safety API is not configured.".into(),
+        ));
+    };
+    let report = api.get_report(id).await?;
+    let (evidence, notice) = match api.report_evidence(id).await {
+        Ok(evidence) => (evidence, String::new()),
+        Err(err) => (
+            Vec::new(),
+            format!(
+                r#"<div class="notice error">Could not load evidence: {}</div>"#,
+                escape(&err.to_string())
+            ),
+        ),
+    };
+    let evidence_rows = if evidence.is_empty() {
+        r#"<tr><td colspan="5" class="muted">No evidence submitted.</td></tr>"#.to_string()
+    } else {
+        evidence
+            .iter()
+            .map(|e| {
+                format!(
+                    r#"<tr>
+<td><a href="/admin/evidence/{id}">View</a><div class="muted">{id}</div></td>
+<td>{mime}<div class="muted">{size} bytes</div></td>
+<td class="muted" style="word-break:break-all">{sha}</td>
+<td class="muted">{submitted_by}</td>
+<td class="muted">{created}</td>
+</tr>"#,
+                    id = e.id,
+                    mime = escape(&e.mime),
+                    size = e.size_bytes,
+                    sha = escape(&e.sha256),
+                    submitted_by = e.submitted_by,
+                    created = e.created_at.format("%Y-%m-%d %H:%M UTC"),
+                )
+            })
+            .collect::<String>()
+    };
+    let body = format!(
+        r#"<p><a href="/admin/reports">← Back to reports</a></p>
+<h1>Report</h1>
+<div class="card">
+<p><strong>{category}</strong> {status} {severity}</p>
+<p class="muted">Report {id} · filed {created} by {reporter} against
+<a href="/admin/users/{target}">{target}</a></p>
+<p>{details}</p>
+<p class="muted">Resolution: {resolution}</p>
+</div>
+<h2>Evidence</h2>{notice}
+<div class="card"><table>
+<thead><tr><th>Evidence</th><th>Type</th><th>SHA-256</th><th>Submitted by</th><th>Received</th></tr></thead>
+<tbody>{evidence_rows}</tbody></table></div>
+<p class="muted">Opening evidence is recorded in the chain of custody and the admin audit log.</p>"#,
+        category = escape(&report.category.replace('_', " ")),
+        status = badge(&report.status),
+        severity = badge(&report.severity),
+        id = report.id,
+        created = report.created_at.format("%Y-%m-%d %H:%M UTC"),
+        reporter = report.reporter_id,
+        target = report.target_user_id,
+        details = escape(report.details.as_deref().unwrap_or("")),
+        resolution = escape(report.resolution.as_deref().unwrap_or("")),
+    );
+    Ok(html::page("Report", &admin, &body).into_response())
+}
+
+/// Evidence bytes, served only to an authenticated admin and written to the
+/// chain of custody (trust-safety) and the admin audit log.
+pub async fn evidence(
+    State(state): State<AppState>,
+    Extension(admin): Extension<AdminUser>,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AdminError> {
+    let Some(api) = &state.moderation else {
+        return Err(AdminError::Page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Trust & safety API is not configured.".into(),
+        ));
+    };
+    let content = api.evidence_content(id, admin.admin_id).await?;
+    audit(
+        &state.pool,
+        admin.admin_id,
+        &admin.email,
+        "admin.evidence.viewed",
+        Some(id.to_string()),
+        json!({ "mime": content.mime.clone(), "sha256": content.sha256.clone() }),
+    )
+    .await?;
+
+    let mut response = Response::new(Body::from(content.bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content.mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("inline; filename=\"evidence-{id}\""))
+            .expect("generated header is valid"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("sandbox"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 #[derive(Deserialize)]

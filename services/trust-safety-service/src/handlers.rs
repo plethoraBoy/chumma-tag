@@ -1,7 +1,10 @@
 //! Trust & safety handlers: blocks, reports, restrictions, appeals, settings
 //! and the internal moderation API used by the admin service.
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderName, HeaderValue};
+use axum::response::Response;
 use axum::Json;
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -15,9 +18,9 @@ use chummatag_contracts::{
     AddTrustedContactRequest, AppealListResponse, AppealRequest, AppealView, BlockCheckResponse,
     BlockRequest, BlockedUser, BlockedUsersResponse, CreateRestrictionAdminRequest,
     EvidenceSubmitRequest, EvidenceSubmitted, ModerationReport, MyReportView, MyReportsResponse,
-    ReportAcknowledged, ReportRequest, ResolveAppealAdminRequest, ResolveCheckInRequest,
-    ResolveReportAdminRequest, RestrictionListResponse, RestrictionView, SafetyCheckIn,
-    SafetyCheckInsResponse, SafetySettings, StartCheckInRequest, TrustedContact,
+    ReportAcknowledged, ReportEvidenceView, ReportRequest, ResolveAppealAdminRequest,
+    ResolveCheckInRequest, ResolveReportAdminRequest, RestrictionListResponse, RestrictionView,
+    SafetyCheckIn, SafetyCheckInsResponse, SafetySettings, StartCheckInRequest, TrustedContact,
     TrustedContactsResponse, UpdateSafetySettingsRequest,
 };
 
@@ -54,6 +57,21 @@ type ModerationReportRow = (
     Option<String>,
     String,
 );
+
+fn moderation_report(r: ModerationReportRow) -> ModerationReport {
+    ModerationReport {
+        id: r.0,
+        reporter_id: r.1,
+        target_user_id: r.2,
+        category: r.3,
+        details: r.4,
+        status: r.5,
+        created_at: r.6,
+        resolved_at: r.7,
+        resolution: r.8,
+        severity: r.9,
+    }
+}
 
 fn validate_action(action: &str) -> ApiResult<()> {
     if RESTRICTION_ACTIONS.contains(&action) {
@@ -843,22 +861,143 @@ pub async fn internal_list_reports(
     .bind(offset)
     .fetch_all(&state.pool)
     .await?;
+    Ok(Json(rows.into_iter().map(moderation_report).collect()))
+}
+
+/// One report for the admin console's detail page.
+pub async fn internal_get_report(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ModerationReport>> {
+    let row: Option<ModerationReportRow> = sqlx::query_as(
+        "SELECT id, reporter_id, target_user_id, category, details, status,
+                created_at, resolved_at, resolution, severity
+         FROM trust_safety.reports WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    row.map(moderation_report)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("report not found"))
+}
+
+/// Raw row from `trust_safety.report_evidence` shown to moderators.
+type EvidenceRow = (Uuid, Uuid, Uuid, String, i64, String, DateTime<Utc>);
+
+/// Evidence attached to a report, metadata only (never the bytes).
+pub async fn internal_report_evidence(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<ReportEvidenceView>>> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM trust_safety.reports WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    if !exists {
+        return Err(ApiError::not_found("report not found"));
+    }
+    let rows: Vec<EvidenceRow> = sqlx::query_as(
+        "SELECT id, report_id, submitted_by, mime, size_bytes, sha256, created_at
+         FROM trust_safety.report_evidence WHERE report_id = $1
+         ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|r| ModerationReport {
+            .map(|r| ReportEvidenceView {
                 id: r.0,
-                reporter_id: r.1,
-                target_user_id: r.2,
-                category: r.3,
-                details: r.4,
-                status: r.5,
+                report_id: r.1,
+                submitted_by: r.2,
+                mime: r.3,
+                size_bytes: r.4,
+                sha256: r.5,
                 created_at: r.6,
-                resolved_at: r.7,
-                resolution: r.8,
-                severity: r.9,
             })
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct EvidenceAccessQuery {
+    /// The moderator on whose behalf the admin service is reading. The
+    /// internal credential authenticates the service; this identifies the
+    /// person for the chain of custody.
+    pub actor_id: Uuid,
+}
+
+/// Evidence bytes for a moderator, recorded as a `viewed` custody event.
+pub async fn internal_evidence_content(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<EvidenceAccessQuery>,
+) -> ApiResult<Response> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT storage_path, mime, sha256 FROM trust_safety.report_evidence WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((storage_path, mime, sha256)) = row else {
+        return Err(ApiError::not_found("evidence not found"));
+    };
+    let relative = std::path::Path::new(&storage_path);
+    if relative.is_absolute()
+        || !storage_path.starts_with("evidence/")
+        || relative.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(ApiError::not_found("evidence not found"));
+    }
+    let path = std::path::PathBuf::from(&state.settings.uploads_dir).join(relative);
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => ApiError::not_found("evidence file not found"),
+            _ => ApiError::Internal(anyhow::Error::new(err)),
+        })?;
+    // Serve only after the custody event is durable.
+    sqlx::query(
+        "INSERT INTO trust_safety.evidence_access_logs (id, evidence_id, actor_id, action)
+         VALUES ($1, $2, $3, 'viewed')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(id)
+    .bind(query.actor_id)
+    .execute(&state.pool)
+    .await?;
+
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("inline; filename=\"evidence-{id}\""))
+            .expect("generated header is valid"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("sandbox"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&sha256) {
+        headers.insert(HeaderName::from_static("x-evidence-sha256"), value);
+    }
+    Ok(response)
 }
 
 pub async fn internal_resolve_report(

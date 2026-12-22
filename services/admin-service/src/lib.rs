@@ -36,10 +36,12 @@ pub fn router(state: AppState) -> Router {
         .route("/admin", get(handlers::dashboard))
         .route("/admin/logout", post(handlers::logout))
         .route("/admin/reports", get(handlers::reports))
+        .route("/admin/reports/{id}", get(handlers::report_detail))
         .route(
             "/admin/reports/{id}/resolve",
             post(handlers::resolve_report),
         )
+        .route("/admin/evidence/{id}", get(handlers::evidence))
         .route("/admin/appeals", get(handlers::appeals))
         .route(
             "/admin/appeals/{id}/resolve",

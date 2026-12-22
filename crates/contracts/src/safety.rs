@@ -278,6 +278,19 @@ pub struct EvidenceSubmitted {
     pub sha256: String,
 }
 
+/// Evidence metadata as a moderator may see it. The bytes are fetched
+/// separately, and every fetch is written to the chain of custody.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportEvidenceView {
+    pub id: Uuid,
+    pub report_id: Uuid,
+    pub submitted_by: Uuid,
+    pub mime: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Register a legal hold (preserve data past ordinary retention).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LegalHoldRequest {
