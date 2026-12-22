@@ -4,12 +4,13 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::extract::{Extension, Form, Path, State};
+use axum::extract::{Extension, Form, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use chummatag_admin::backend::{AccountStatus, IdentityAdmin, ModerationApi};
 use chummatag_admin::bootstrap::{ensure_bootstrap_admin, DEV_MFA_SECRET};
 use chummatag_admin::handlers::{
-    login, resolve_report, set_account_status, LoginForm, ResolveReportForm, SetStatusForm,
+    login, reports, resolve_report, set_account_status, LoginForm, ResolveReportForm,
+    SetStatusForm, StatusFilter,
 };
 use chummatag_admin::html::escape;
 use chummatag_admin::session::{self, AdminUser};
@@ -30,12 +31,50 @@ use uuid::Uuid;
 #[derive(Default)]
 struct RecordingModeration {
     resolved: Mutex<Vec<(Uuid, ResolveReportAdminRequest)>>,
+    /// (status, search, limit, offset) of each list call.
+    listed: Mutex<Vec<(String, String, i64, i64)>>,
+    /// How many reports list_reports pretends the queue holds.
+    total: usize,
+}
+
+impl RecordingModeration {
+    fn with_reports(total: usize) -> Self {
+        Self {
+            total,
+            ..Default::default()
+        }
+    }
 }
 
 #[async_trait]
 impl ModerationApi for RecordingModeration {
-    async fn list_reports(&self, _status: &str) -> Result<Vec<ModerationReport>, ApiError> {
-        Ok(vec![])
+    async fn list_reports(
+        &self,
+        status: &str,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ModerationReport>, ApiError> {
+        self.listed
+            .lock()
+            .unwrap()
+            .push((status.to_string(), search.to_string(), limit, offset));
+        Ok((0..self.total)
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(|_| ModerationReport {
+                id: Uuid::new_v4(),
+                reporter_id: Uuid::new_v4(),
+                target_user_id: Uuid::new_v4(),
+                category: "harassment".into(),
+                details: None,
+                status: "open".into(),
+                created_at: chrono::Utc::now(),
+                resolved_at: None,
+                resolution: None,
+                severity: "medium".into(),
+            })
+            .collect())
     }
     async fn resolve_report(
         &self,
@@ -389,4 +428,52 @@ fn html_escaping_neutralizes_injection() {
         escape(r#"<script>alert("x")</script> & 'quote'"#),
         "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39;"
     );
+}
+
+#[tokio::test]
+async fn reports_page_searches_and_paginates() {
+    let Some((db, state)) = setup().await else {
+        return;
+    };
+    let moderation = Arc::new(RecordingModeration::with_reports(80));
+    let state = AppState {
+        moderation: Some(moderation.clone()),
+        ..state
+    };
+
+    let response = reports(
+        State(state.clone()),
+        Extension(admin(AdminRole::Moderator, "csrf")),
+        Query(StatusFilter {
+            status: Some("open".into()),
+            q: Some("threats & co".into()),
+            page: Some(2),
+        }),
+    )
+    .await
+    .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+
+    assert!(
+        body.contains(r#"value="threats &amp; co""#),
+        "the search is kept and escaped"
+    );
+    assert!(body.contains("Page 2"));
+    assert!(body.contains("Previous"));
+    assert!(body.contains("Next"), "80 reports leave a fourth page");
+    assert!(
+        body.contains("q=threats+%26+co"),
+        "pager links encode the search safely"
+    );
+
+    let listed = moderation.listed.lock().unwrap().clone();
+    assert_eq!(
+        listed,
+        vec![("open".to_string(), "threats & co".to_string(), 26, 25)]
+    );
+
+    db.drop().await.unwrap();
 }

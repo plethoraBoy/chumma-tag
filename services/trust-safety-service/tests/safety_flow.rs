@@ -202,6 +202,8 @@ async fn report_is_queued_and_resolution_applies_restriction() {
         axum::extract::Query(AdminListQuery {
             status: Some("open".into()),
             limit: None,
+            offset: None,
+            search: None,
         }),
     )
     .await
@@ -209,6 +211,34 @@ async fn report_is_queued_and_resolution_applies_restriction() {
     .0;
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].target_user_id, b);
+
+    // Search matches report details, and offset pages past the row.
+    let found = internal_list_reports(
+        axum::extract::State(state.clone()),
+        axum::extract::Query(AdminListQuery {
+            status: Some("open".into()),
+            limit: None,
+            offset: None,
+            search: Some("threats".into()),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(found.len(), 1);
+    let paged = internal_list_reports(
+        axum::extract::State(state.clone()),
+        axum::extract::Query(AdminListQuery {
+            status: Some("open".into()),
+            limit: None,
+            offset: Some(1),
+            search: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(paged.is_empty(), "the second page is empty");
 
     let admin = Uuid::new_v4();
     let resolved = internal_resolve_report(

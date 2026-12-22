@@ -16,7 +16,13 @@ use chummatag_contracts::{
 /// What the console needs from the trust-safety service.
 #[async_trait]
 pub trait ModerationApi: Send + Sync {
-    async fn list_reports(&self, status: &str) -> Result<Vec<ModerationReport>, ApiError>;
+    async fn list_reports(
+        &self,
+        status: &str,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ModerationReport>, ApiError>;
     async fn resolve_report(
         &self,
         report_id: Uuid,
@@ -108,11 +114,24 @@ impl HttpModerationApi {
 
 #[async_trait]
 impl ModerationApi for HttpModerationApi {
-    async fn list_reports(&self, status: &str) -> Result<Vec<ModerationReport>, ApiError> {
+    async fn list_reports(
+        &self,
+        status: &str,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ModerationReport>, ApiError> {
+        let limit = limit.to_string();
+        let offset = offset.to_string();
+        let mut params: Vec<(&str, &str)> =
+            vec![("status", status), ("limit", &limit), ("offset", &offset)];
+        if !search.is_empty() {
+            params.push(("search", search));
+        }
         let resp = self
             .client
             .get(self.url("/internal/reports"))
-            .query(&[("status", status)])
+            .query(&params)
             .header("x-internal-token", &self.internal_token)
             .send()
             .await

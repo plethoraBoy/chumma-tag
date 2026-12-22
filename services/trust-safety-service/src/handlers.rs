@@ -793,6 +793,11 @@ pub struct AdminListQuery {
     pub status: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+    /// Case-insensitive match on category, details or a user-id prefix.
+    #[serde(default)]
+    pub search: Option<String>,
 }
 
 pub async fn internal_list_reports(
@@ -813,17 +818,29 @@ pub async fn internal_list_reports(
         return Err(ApiError::unprocessable("unknown report status filter"));
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let search = query.search.as_deref().map(str::trim).unwrap_or("");
+    if search.chars().count() > 100 {
+        return Err(ApiError::unprocessable("search is too long"));
+    }
     let rows: Vec<ModerationReportRow> = sqlx::query_as(
         "SELECT id, reporter_id, target_user_id, category, details, status,
                 created_at, resolved_at, resolution, severity
          FROM trust_safety.reports
-         WHERE $1 = 'all' OR status = $1
+         WHERE ($1 = 'all' OR status = $1)
+           AND ($2 = ''
+                OR category ILIKE '%' || $2 || '%'
+                OR coalesce(details, '') ILIKE '%' || $2 || '%'
+                OR target_user_id::text ILIKE $2 || '%'
+                OR reporter_id::text ILIKE $2 || '%')
          ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
                   WHEN 'medium' THEN 2 ELSE 3 END, created_at DESC
-         LIMIT $2",
+         LIMIT $3 OFFSET $4",
     )
     .bind(status)
+    .bind(search)
     .bind(limit)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await?;
     Ok(Json(
