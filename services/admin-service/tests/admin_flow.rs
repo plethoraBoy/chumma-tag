@@ -501,7 +501,10 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
     let (session_token, _) = session::create_session(&db.pool, admin_id, false)
         .await
         .expect("create session");
-    assert!(session::load(&db.pool, &session_token).await.unwrap().is_some());
+    assert!(session::load(&db.pool, &session_token)
+        .await
+        .unwrap()
+        .is_some());
     sqlx::query(
         "UPDATE platform.admin_accounts
          SET failed_attempts = 4, locked_until = now() + interval '15 minutes'
@@ -518,10 +521,19 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
     let now = now_secs();
     let old_code = totp::code_at(&before, now).unwrap();
     let new_code = totp::code_at(&reset.secret, now).unwrap();
-    assert!(!totp::verify(&reset.secret, &old_code, now), "the old authenticator is invalid");
-    assert!(totp::verify(&reset.secret, &new_code, now), "the new authenticator is valid");
     assert!(
-        session::load(&db.pool, &session_token).await.unwrap().is_none(),
+        !totp::verify(&reset.secret, &old_code, now),
+        "the old authenticator is invalid"
+    );
+    assert!(
+        totp::verify(&reset.secret, &new_code, now),
+        "the new authenticator is valid"
+    );
+    assert!(
+        session::load(&db.pool, &session_token)
+            .await
+            .unwrap()
+            .is_none(),
         "recovery revokes the existing session"
     );
 
@@ -535,7 +547,11 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
         }),
     )
     .await;
-    assert_eq!(old_login.status(), StatusCode::UNAUTHORIZED, "old MFA cannot log in");
+    assert_eq!(
+        old_login.status(),
+        StatusCode::UNAUTHORIZED,
+        "old MFA cannot log in"
+    );
     let new_login = login(
         State(_state.clone()),
         HeaderMap::new(),
@@ -546,7 +562,11 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
         }),
     )
     .await;
-    assert_eq!(new_login.status(), StatusCode::SEE_OTHER, "new MFA can log in");
+    assert_eq!(
+        new_login.status(),
+        StatusCode::SEE_OTHER,
+        "new MFA can log in"
+    );
 
     assert_ne!(reset.secret, before, "the secret rotates");
     assert_eq!(reset.sessions_revoked, 1);
