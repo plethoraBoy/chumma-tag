@@ -43,11 +43,11 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Mutual Tag only; skip/expired/blocked/suspended cannot match | matching handlers | Tested for skip, expiry, blocks and restrictions (`tag_then_skip_never_matches`, `blocked_users_cannot_decide`, `restricted_users_cannot_decide`, `outsider_cannot_decide_and_expired_pair_returns_expired`); the account-suspension path still to confirm |
 | Duplicate concurrent matches impossible | matching + DB uniques | Tested (`concurrent_mutual_tags_create_exactly_one_match`: the advisory lock serializes, the unique pair index is the backstop) |
 | Unmatch closes conversation | matching handlers | Tested (`unmatch_closes_the_conversation_through_the_outbox`) |
-| Discovery filters blocks, status, mutual age range | discovery handlers | Partially implemented |
+| Discovery filters blocks, status, mutual age range | discovery handlers | Implemented, Tested: age consent applied both ways, blocked pairs hidden from cards (`crossed_paths`), and suspended/banned/deleted accounts rejected on every request by `require_auth` |
 | Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | Implemented, Tested: server validates target existence, duplicate suppression and conversation membership (reporter and target must be participants); the Rune Report screen offers all categories, optional details and posts the conversation context |
 | Consent-based evidence submission with audit | trust-safety + admin | Discovered |
 | Blocking enforced symmetrically everywhere | matching/chat/discovery/notifications | Tested in matching and chat; discovery now hides an existing pair from crossed-path cards as soon as either side blocks (fixed, `crossed_paths` test). Notifications are user-scoped and carry no sender identity |
-| Moderation restrictions enforced in request paths | matching/chat | Discovered |
+| Moderation restrictions enforced in request paths | matching/chat | Tested: matching decisions (`restricted_users_cannot_decide`), chat send and attachment upload (`restricted_peer_cannot_message`), discovery session start checks active restrictions |
 | E2EE lifecycle, device approval/revocation verified | chat e2ee | Review docs; regression tests |
 | Transparency key pinned in client; checkpoint verified | Rune + chat | Discovered |
 | Chat/media authorization, limits, quotas, MIME checks | chat handlers | Partially fixed per CRYPTO_REVIEW |
