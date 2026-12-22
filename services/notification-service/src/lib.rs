@@ -4,6 +4,7 @@
 //! Push providers are abstracted behind [`PushSender`]. Local development uses
 //! the log sender; a real FCM sender plugs in without touching any handler.
 
+pub mod fcm;
 pub mod handlers;
 pub mod outbox;
 
@@ -18,6 +19,23 @@ use chummatag_config::Settings;
 use chummatag_contracts::NotificationItem;
 use sqlx::postgres::PgPool;
 
+/// Why a push delivery failed, and whether trying again can help.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushError {
+    /// Network, quota or provider trouble: retry with backoff.
+    Retryable(String),
+    /// The provider says the token is no longer valid: revoke it and stop.
+    Unregistered(String),
+}
+
+impl std::fmt::Display for PushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Retryable(reason) | Self::Unregistered(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Delivers one push message to one device token.
 #[async_trait]
 pub trait PushSender: Send + Sync {
@@ -26,7 +44,7 @@ pub trait PushSender: Send + Sync {
         token: &str,
         platform: &str,
         notification: &NotificationItem,
-    ) -> Result<(), String>;
+    ) -> Result<(), PushError>;
 }
 
 /// Development sender: records what would be pushed. It never pretends a
@@ -40,7 +58,7 @@ impl PushSender for LogPushSender {
         token: &str,
         platform: &str,
         notification: &NotificationItem,
-    ) -> Result<(), String> {
+    ) -> Result<(), PushError> {
         let tail: String = token
             .chars()
             .rev()

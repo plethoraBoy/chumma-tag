@@ -15,7 +15,7 @@ use chummatag_notification::handlers::{
     get_preferences, internal_notify, internal_purge, list, mark_read, read_all, register_device,
     revoke_device, update_preferences,
 };
-use chummatag_notification::{outbox, AppState, PushSender};
+use chummatag_notification::{outbox, AppState, PushError, PushSender};
 use chummatag_test_utils::TestDb;
 use uuid::Uuid;
 
@@ -32,10 +32,25 @@ impl PushSender for RecordingPush {
         token: &str,
         _platform: &str,
         _notification: &NotificationItem,
-    ) -> Result<(), String> {
+    ) -> Result<(), PushError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.sent.lock().unwrap().push(token.to_string());
         Ok(())
+    }
+}
+
+/// A sender that always fails the same way, for retry policy tests.
+struct FailingPush(PushError);
+
+#[async_trait]
+impl PushSender for FailingPush {
+    async fn send(
+        &self,
+        _token: &str,
+        _platform: &str,
+        _notification: &NotificationItem,
+    ) -> Result<(), PushError> {
+        Err(self.0.clone())
     }
 }
 
@@ -354,6 +369,107 @@ async fn purge_removes_tokens_inbox_preferences_and_events() {
     .await
     .unwrap();
     assert_eq!(events, 0, "outbox still has events for the purged user");
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn retryable_push_failures_back_off_before_retrying() {
+    let Some((db, state, _)) = setup().await else {
+        return;
+    };
+    let user = Uuid::new_v4();
+    let _ = register_device(
+        axum::extract::State(state.clone()),
+        auth(user),
+        axum::Json(RegisterDeviceRequest {
+            platform: "android".into(),
+            token: "t-retry".into(),
+            device_name: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let _ = internal_notify(
+        axum::extract::State(state.clone()),
+        headers(None),
+        axum::Json(notify_body(user, "match")),
+    )
+    .await
+    .unwrap();
+
+    let state = AppState {
+        push: Arc::new(FailingPush(PushError::Retryable("quota".into()))),
+        ..state
+    };
+    let outcome = outbox::dispatch_pending(&state).await.unwrap();
+    assert_eq!((outcome.processed, outcome.failed), (0, 1));
+    let (attempts, due): (i32, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT attempts, next_attempt_at FROM notifications.outbox_events")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, 1);
+    assert!(
+        due.unwrap() > chrono::Utc::now(),
+        "a failed push waits before its next attempt"
+    );
+
+    // Not due yet: nothing is claimed.
+    let outcome = outbox::dispatch_pending(&state).await.unwrap();
+    assert_eq!((outcome.processed, outcome.failed), (0, 0));
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn unregistered_push_tokens_are_revoked_and_the_event_closes() {
+    let Some((db, state, _)) = setup().await else {
+        return;
+    };
+    let user = Uuid::new_v4();
+    let _ = register_device(
+        axum::extract::State(state.clone()),
+        auth(user),
+        axum::Json(RegisterDeviceRequest {
+            platform: "android".into(),
+            token: "t-dead".into(),
+            device_name: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let _ = internal_notify(
+        axum::extract::State(state.clone()),
+        headers(None),
+        axum::Json(notify_body(user, "match")),
+    )
+    .await
+    .unwrap();
+
+    let state = AppState {
+        push: Arc::new(FailingPush(PushError::Unregistered("gone".into()))),
+        ..state
+    };
+    let outcome = outbox::dispatch_pending(&state).await.unwrap();
+    assert_eq!(
+        (outcome.processed, outcome.failed),
+        (1, 0),
+        "a dead token is not retried"
+    );
+    let revoked: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT revoked_at FROM notifications.device_tokens WHERE token = 't-dead'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(revoked.is_some(), "the dead token is revoked");
+    let processed: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM notifications.outbox_events")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert!(processed.is_some(), "the event does not stay pending");
 
     db.drop().await.unwrap();
 }

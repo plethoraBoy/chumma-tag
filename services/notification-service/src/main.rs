@@ -3,20 +3,14 @@ use std::sync::Arc;
 
 use chummatag_authentication::TokenService;
 use chummatag_config::Settings;
-use chummatag_notification::{outbox, router, AppState, LogPushSender, PushSender};
+use chummatag_notification::{
+    fcm::FcmPushSender, outbox, router, AppState, LogPushSender, PushSender,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let settings = Settings::load()?;
     chummatag_observability::init("notification-service", &settings.log_level);
-    if settings.fcm_mode != "log" {
-        // No real push provider is wired in this build. Failing fast beats
-        // silently dropping notifications in production.
-        anyhow::bail!(
-            "FCM_MODE={} is not supported by this build; only 'log' is implemented (see docs/KNOWN_LIMITATIONS.md)",
-            settings.fcm_mode
-        );
-    }
     let port = settings.port("notification-service", 8087);
     let migration_pool = chummatag_database::connect(&settings).await?;
     chummatag_database::run_all_migrations(&migration_pool).await?;
@@ -24,7 +18,19 @@ async fn main() -> anyhow::Result<()> {
     // Serve from this service's own least-privilege role when configured.
     let pool = chummatag_database::connect_service(&settings, "notification").await?;
     let tokens = TokenService::from_settings(&settings)?;
-    let push: Arc<dyn PushSender> = Arc::new(LogPushSender);
+    let push: Arc<dyn PushSender> = match settings.fcm_mode.as_str() {
+        "log" => Arc::new(LogPushSender),
+        "fcm" | "http" => {
+            let path = settings.fcm_credentials_path.as_deref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "FCM_MODE={} requires FCM_CREDENTIALS_PATH",
+                    settings.fcm_mode
+                )
+            })?;
+            Arc::new(FcmPushSender::from_credentials_path(path)?)
+        }
+        other => anyhow::bail!("unknown FCM_MODE={other} (expected 'log' or 'fcm')"),
+    };
     let state = AppState {
         pool: pool.clone(),
         settings: Arc::new(settings),
