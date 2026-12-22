@@ -69,11 +69,14 @@ ALTER DEFAULT PRIVILEGES FOR ROLE chummatag IN SCHEMA identity
 ALTER DEFAULT PRIVILEGES FOR ROLE chummatag IN SCHEMA profiles
     GRANT SELECT ON TABLES TO chummatag_matching;
 
--- Chat: owns messaging, reads blocks.
-GRANT USAGE ON SCHEMA messaging, trust_safety TO chummatag_chat;
+-- Chat: owns messaging, reads blocks, identity (auth) and the match row it
+-- validates before opening a conversation.
+GRANT USAGE ON SCHEMA messaging, trust_safety, matching TO chummatag_chat;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA messaging TO chummatag_chat;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA messaging TO chummatag_chat;
 GRANT SELECT ON ALL TABLES IN SCHEMA trust_safety TO chummatag_chat;
+-- Only the match table: chat must not read anything else from matching.
+GRANT SELECT ON matching.matches TO chummatag_chat;
 ALTER DEFAULT PRIVILEGES FOR ROLE chummatag IN SCHEMA messaging
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO chummatag_chat;
 ALTER DEFAULT PRIVILEGES FOR ROLE chummatag IN SCHEMA trust_safety
