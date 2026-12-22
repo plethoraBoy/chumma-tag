@@ -808,3 +808,76 @@ fn saving_profile_details_updates_the_profile_and_closes_the_editor() {
     );
     assert!(state.flash.is_some());
 }
+
+fn hex_of_base64(value: &str) -> String {
+    use base64::Engine;
+    // vodozemac emits unpadded base64.
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(value.trim_end_matches('='))
+        .expect("base64");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A transparency log JSON body signed by this device's Ed25519 key (the
+/// verifier only cares that the checkpoint key signed the statement).
+fn transparency_body(
+    state: &State,
+    peer: Uuid,
+    entries: &[(i64, &str, &str)],
+    seq: i64,
+    head: &str,
+) -> serde_json::Value {
+    let statement = format!("chummatag-transparency-checkpoint:v1:{seq}:{head}");
+    let signature = hex_of_base64(&state.crypto.sign(statement.as_bytes()));
+    let public_key = hex_of_base64(&state.crypto.signing_key());
+    json!({
+        "entries": entries
+            .iter()
+            .map(|(seq, hash, prev)| json!({
+                "seq": seq,
+                "user_id": peer,
+                "device_id": Uuid::new_v4(),
+                "operation": "add",
+                "identity_key": "identity",
+                "prev_hash": prev,
+                "entry_hash": hash,
+            }))
+            .collect::<Vec<_>>(),
+        "checkpoint": {
+            "seq": seq,
+            "head_hash": head,
+            "public_key": public_key,
+            "signature": signature,
+        },
+    })
+}
+
+#[test]
+fn a_rewritten_device_history_is_detected_against_the_pin() {
+    let mut state = signed_in();
+    let peer = Uuid::new_v4();
+
+    // First sight pins the checkpoint head.
+    let first = transparency_body(&state, peer, &[(1, "aa", "00"), (2, "bb", "aa")], 2, "bb");
+    assert!(super::util::verify_transparency(&mut state, peer, &first).unwrap());
+    assert_eq!(state.transparency, vec![(peer, 2, "bb".to_string())]);
+
+    // The same head is not reported as a change.
+    let same = transparency_body(&state, peer, &[(1, "aa", "00"), (2, "bb", "aa")], 2, "bb");
+    assert!(!super::util::verify_transparency(&mut state, peer, &same).unwrap());
+
+    // A rewritten history at the pinned sequence is refused.
+    let rewritten = transparency_body(&state, peer, &[(1, "aa", "00"), (2, "cc", "aa")], 2, "cc");
+    let err = super::util::verify_transparency(&mut state, peer, &rewritten).unwrap_err();
+    assert!(err.contains("rewritten"), "{err}");
+
+    // Going backwards is refused.
+    let older = transparency_body(&state, peer, &[(1, "aa", "00")], 1, "aa");
+    let err = super::util::verify_transparency(&mut state, peer, &older).unwrap_err();
+    assert!(err.contains("backwards"), "{err}");
+
+    // A broken hash chain is refused.
+    let broken = transparency_body(&state, peer, &[(1, "aa", "00"), (2, "bb", "zz")], 2, "bb");
+    let err = super::util::verify_transparency(&mut state, peer, &broken).unwrap_err();
+    assert!(err.contains("chain"), "{err}");
+}
