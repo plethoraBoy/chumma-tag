@@ -331,18 +331,18 @@ async fn login_inner(
             json!({ "reason": "totp_replay_or_mfa_reset" }),
         )
         .await;
-        return Err("That authenticator code is no longer valid. Wait for the next code and try again.".into());
+        return Err(
+            "That authenticator code is no longer valid. Wait for the next code and try again."
+                .into(),
+        );
     }
-    let (_, cookie) = session::create_session_in_tx(
-        &mut tx,
-        admin_id,
-        state.settings.app_env.is_production(),
-    )
-    .await
-    .map_err(|err| {
-        tracing::error!(error = %err, "admin session insert failed");
-        "Something went wrong.".to_string()
-    })?;
+    let (_, cookie) =
+        session::create_session_in_tx(&mut tx, admin_id, state.settings.app_env.is_production())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "admin session insert failed");
+                "Something went wrong.".to_string()
+            })?;
     tx.commit()
         .await
         .map_err(|_| "Something went wrong.".to_string())?;
