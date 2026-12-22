@@ -5,6 +5,7 @@
 //! `SMS_PROVIDER` value is a startup error, never a silent fallback, and a
 //! production process refuses to boot with development credentials.
 
+use std::collections::BTreeMap;
 use std::env;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +95,9 @@ pub struct Settings {
     /// Pepper mixed into stored OTP hashes. Must be independent from the JWT
     /// secret in production.
     pub otp_pepper: String,
-    pub internal_service_token: String,
+    /// Per-caller service-to-service credentials, keyed by the service that
+    /// presents them (see [`INTERNAL_CALLERS`]).
+    pub internal_credentials: BTreeMap<String, String>,
     pub sms_provider: SmsProvider,
     pub twilio_account_sid: Option<String>,
     pub twilio_auth_token: Option<String>,
@@ -111,10 +114,48 @@ pub struct Settings {
 }
 
 pub const DEV_JWT_SECRET: &str = "dev-only-jwt-secret-change-me-0123456789abcdef";
-pub const DEV_INTERNAL_TOKEN: &str = "dev-internal-token-change-me";
 pub const DEV_ADMIN_PASSWORD: &str = "ChangeMe-Admin-1!";
 pub const DEV_ADMIN_MFA_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 pub const DEV_DATABASE_PASSWORD: &str = "chummatag_dev_password";
+
+/// Services that call other services over the internal API. Each one has its
+/// own credential; a receiver holds only the credentials of the callers its
+/// internal routes accept.
+pub const INTERNAL_CALLERS: &[&str] = &[
+    "admin-service",
+    "chat-service",
+    "discovery-service",
+    "identity-service",
+    "matching-service",
+    "trust-safety-service",
+];
+
+/// Environment variable holding `service`'s internal credential, e.g.
+/// `INTERNAL_CREDENTIAL_CHAT_SERVICE`.
+pub fn internal_credential_env_key(service: &str) -> String {
+    format!(
+        "INTERNAL_CREDENTIAL_{}",
+        service.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+/// Development-only credential for `service`. Distinct per caller so local
+/// services still authenticate to each other; production rejects it.
+pub fn dev_internal_credential(service: &str) -> String {
+    format!("dev-internal-{service}-token-change-me")
+}
+
+fn load_internal_credentials(app_env: &AppEnv) -> BTreeMap<String, String> {
+    let mut credentials = BTreeMap::new();
+    for service in INTERNAL_CALLERS {
+        if let Some(value) = var(&internal_credential_env_key(service)) {
+            credentials.insert((*service).to_string(), value);
+        } else if !app_env.is_production() {
+            credentials.insert((*service).to_string(), dev_internal_credential(service));
+        }
+    }
+    credentials
+}
 
 fn var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -154,7 +195,6 @@ fn looks_placeholder(value: &str) -> bool {
         || lower.contains("placeholder")
         || lower.contains("example")
         || value == DEV_JWT_SECRET
-        || value == DEV_INTERNAL_TOKEN
         || value == DEV_ADMIN_PASSWORD
         || value == DEV_ADMIN_MFA_SECRET
 }
@@ -175,6 +215,13 @@ impl Settings {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| self.database_url.clone())
+    }
+
+    /// The credential `caller` presents on internal calls. Non-production
+    /// environments fall back to a per-caller development value; production
+    /// only ever returns an explicitly configured strong credential.
+    pub fn internal_credential(&self, caller: &str) -> Option<&str> {
+        self.internal_credentials.get(caller).map(String::as_str)
     }
 
     pub fn from_env() -> Result<Self, anyhow::Error> {
@@ -198,7 +245,7 @@ impl Settings {
             refresh_token_ttl_days: var_i64("REFRESH_TOKEN_TTL_DAYS", 30)?,
             dev_otp_code: var("DEV_OTP_CODE"),
             otp_pepper,
-            internal_service_token: var_or("INTERNAL_SERVICE_TOKEN", DEV_INTERNAL_TOKEN),
+            internal_credentials: load_internal_credentials(&app_env),
             sms_provider,
             twilio_account_sid: var("TWILIO_ACCOUNT_SID"),
             twilio_auth_token: var("TWILIO_AUTH_TOKEN"),
@@ -276,12 +323,22 @@ impl Settings {
                  characters, independent from JWT_SECRET"
             );
         }
-        if self.internal_service_token.len() < 32 || looks_placeholder(&self.internal_service_token)
-        {
-            anyhow::bail!(
-                "refusing to start: INTERNAL_SERVICE_TOKEN must be a strong, \
-                 independently generated secret of at least 32 characters"
-            );
+        let mut seen_credentials = std::collections::BTreeSet::new();
+        for (service, credential) in &self.internal_credentials {
+            if credential.len() < 32 || looks_placeholder(credential) {
+                anyhow::bail!(
+                    "refusing to start: {} must be a strong, independently \
+                     generated secret of at least 32 characters",
+                    internal_credential_env_key(service)
+                );
+            }
+            if !seen_credentials.insert(credential) {
+                anyhow::bail!(
+                    "refusing to start: {} reuses another service's internal \
+                     credential; every caller needs its own secret",
+                    internal_credential_env_key(service)
+                );
+            }
         }
         if self.dev_otp_code.is_some() {
             anyhow::bail!("refusing to start: DEV_OTP_CODE must not be set in production");
@@ -336,7 +393,15 @@ mod tests {
             refresh_token_ttl_days: 30,
             dev_otp_code: None,
             otp_pepper: "another-strong-independent-pepper-987654321".into(),
-            internal_service_token: "a-strong-internal-service-token-abcdef".into(),
+            internal_credentials: INTERNAL_CALLERS
+                .iter()
+                .map(|service| {
+                    (
+                        (*service).to_string(),
+                        format!("a-strong-{service}-internal-credential-0123456789"),
+                    )
+                })
+                .collect(),
             sms_provider: SmsProvider::Twilio,
             twilio_account_sid: Some("AC123".into()),
             twilio_auth_token: Some("token".into()),
@@ -389,7 +454,18 @@ mod tests {
             (|s: &mut Settings| s.jwt_secret = DEV_JWT_SECRET.into()) as fn(&mut Settings),
             |s: &mut Settings| s.jwt_secret = "short".into(),
             |s: &mut Settings| s.otp_pepper = s.jwt_secret.clone(),
-            |s: &mut Settings| s.internal_service_token = DEV_INTERNAL_TOKEN.into(),
+            |s: &mut Settings| {
+                s.internal_credentials.insert(
+                    "chat-service".into(),
+                    dev_internal_credential("chat-service"),
+                );
+            },
+            |s: &mut Settings| {
+                s.internal_credentials.insert(
+                    "chat-service".into(),
+                    s.internal_credentials["matching-service"].clone(),
+                );
+            },
             |s: &mut Settings| s.admin_bootstrap_password = DEV_ADMIN_PASSWORD.into(),
             |s: &mut Settings| s.dev_otp_code = Some("123456".into()),
             |s: &mut Settings| s.seed_dev_data = true,
@@ -415,11 +491,37 @@ mod tests {
         s.sms_provider = SmsProvider::Log;
         s.jwt_secret = DEV_JWT_SECRET.into();
         s.otp_pepper = DEV_JWT_SECRET.into();
-        s.internal_service_token = DEV_INTERNAL_TOKEN.into();
+        s.internal_credentials = INTERNAL_CALLERS
+            .iter()
+            .map(|service| ((*service).to_string(), dev_internal_credential(service)))
+            .collect();
         s.dev_otp_code = Some("246810".into());
         s.admin_bootstrap_password = DEV_ADMIN_PASSWORD.into();
         s.seed_dev_data = true;
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn internal_credentials_are_named_and_defaulted_per_caller() {
+        assert_eq!(
+            internal_credential_env_key("trust-safety-service"),
+            "INTERNAL_CREDENTIAL_TRUST_SAFETY_SERVICE"
+        );
+        let defaults: std::collections::BTreeSet<_> = INTERNAL_CALLERS
+            .iter()
+            .map(|s| dev_internal_credential(s))
+            .collect();
+        assert_eq!(
+            defaults.len(),
+            INTERNAL_CALLERS.len(),
+            "one distinct default per caller"
+        );
+        let s = base(AppEnv::Development);
+        assert_eq!(
+            s.internal_credential("chat-service"),
+            Some("a-strong-chat-service-internal-credential-0123456789")
+        );
+        assert_eq!(s.internal_credential("unknown-service"), None);
     }
 
     #[test]

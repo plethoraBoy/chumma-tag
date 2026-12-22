@@ -38,7 +38,12 @@ async fn main() -> anyhow::Result<()> {
     let pool = chummatag_database::connect_service(&settings, "admin").await?;
     bootstrap::ensure_bootstrap_admin(&pool, &settings).await?;
 
-    let token = settings.internal_service_token.clone();
+    let token = settings
+        .internal_credential("admin-service")
+        .ok_or_else(|| {
+            anyhow::anyhow!("INTERNAL_CREDENTIAL_ADMIN_SERVICE is required in production")
+        })?
+        .to_string();
     let moderation: Option<Arc<dyn ModerationApi>> =
         HttpModerationApi::from_env(&token).map(|api| Arc::new(api) as Arc<dyn ModerationApi>);
     let identity: Option<Arc<dyn IdentityAdmin>> =

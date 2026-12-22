@@ -11,7 +11,10 @@ pub mod password;
 pub mod totp;
 
 pub use extract::{check_session, require_auth, AuthUser};
-pub use internal::{require_internal, InternalCaller};
+pub use internal::{
+    require_internal, with_internal_scope, InternalAuth, InternalCaller, Scope,
+    INTERNAL_TOKEN_HEADER,
+};
 pub use jwt::TokenService;
 pub use otp::{generate_otp, hash_otp, verify_otp};
 pub use password::{hash_password, verify_password};
