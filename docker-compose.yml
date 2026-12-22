@@ -21,8 +21,11 @@ x-backend: &backend
     TRUST_SAFETY_SERVICE_URL: "http://trust-safety-service:8086"
     NOTIFICATION_SERVICE_URL: "http://notification-service:8087"
     ADMIN_SERVICE_URL: "http://admin-service:8088"
+    REDIS_URL: "redis://redis:6379"
   depends_on:
     postgres:
+      condition: service_healthy
+    redis:
       condition: service_healthy
   restart: unless-stopped
   networks:
