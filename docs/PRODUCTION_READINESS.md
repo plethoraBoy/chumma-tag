@@ -54,8 +54,8 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Durable account deletion orchestration with per-service acks, retries and status | identity `deletion_jobs`/`deletion_tasks` + worker | Tested (`account_deletion_is_durable_and_revokes_access`) |
 | Per-service erasure completeness (discovery encounters, profile avatar files, chat identifiers/media, matching matches, trust-safety evidence) | service purge handlers | Tested for discovery data model; docs/PRIVACY_RETENTION.md written |
 | Data retention policy | docs + code | Implemented (policy documented; backup/legal retention gaps listed) |
-| Gateway rate limits, body limits, timeouts, trusted proxy | api-gateway | Implemented and tested: CIDR-based trusted proxies, forwarding-header stripping, `x-client-ip`, per-endpoint policies, `Retry-After`; shared multi-instance store still pending |
-| Shared (multi-instance) rate-limit store | api-gateway | Discovered: limiter is per-instance in memory; a Redis-backed store is required for true distributed enforcement |
+| Gateway rate limits, body limits, timeouts, trusted proxy | api-gateway | Implemented and tested: CIDR-based trusted proxies, forwarding-header stripping, `x-client-ip`, per-endpoint policies, `Retry-After`; shared multi-instance store implemented (`REDIS_URL`) |
+| Shared (multi-instance) rate-limit store | api-gateway | Implemented, Tested: Redis-backed counters (atomic Lua INCR+EXPIRE, per-policy prefixes) selected by `REDIS_URL`, with the in-memory limiter as fallback if Redis is unreachable; integration test runs against real Redis (CI provides a redis service) |
 | Scoped internal service credentials | authentication/internal | Discovered |
 | Least-privilege DB roles used consistently | infra + compose | Partially implemented |
 | Container hardening (non-root, pinned images, caps) | Dockerfile, compose | Discovered |
