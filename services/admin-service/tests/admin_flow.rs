@@ -491,22 +491,39 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
             .await
             .unwrap();
 
-    // An open session must not survive a recovery.
+    // A real authenticated session and active lockout must not survive recovery.
+    let admin_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM platform.admin_accounts WHERE email = $1")
+            .bind(email)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let (session_token, _) = session::create_session(&db.pool, admin_id, false)
+        .await
+        .expect("create session");
+    assert!(session::load(&db.pool, &session_token).await.unwrap().is_some());
     sqlx::query(
-        "INSERT INTO platform.admin_sessions (id, admin_id, token_hash, expires_at)
-         SELECT $1, id, $2, now() + interval '1 hour'
-         FROM platform.admin_accounts WHERE email = $3",
+        "UPDATE platform.admin_accounts
+         SET failed_attempts = 4, locked_until = now() + interval '15 minutes'
+         WHERE id = $1",
     )
-    .bind(Uuid::new_v4())
-    .bind(Uuid::new_v4().to_string())
-    .bind(email)
+    .bind(admin_id)
     .execute(&db.pool)
     .await
     .unwrap();
 
-    let reset = chummatag_admin::recovery::reset_admin_mfa(&db.pool, email)
+    let reset = chummatag_admin::recovery::reset_admin_mfa(&db.pool, " ADMIN@CHUMMATAG.LOCAL ")
         .await
         .expect("reset");
+    let now = now_secs();
+    let old_code = totp::code_at(&before, now).unwrap();
+    let new_code = totp::code_at(&reset.secret, now).unwrap();
+    assert!(!totp::verify(&reset.secret, &old_code, now), "the old authenticator is invalid");
+    assert!(totp::verify(&reset.secret, &new_code, now), "the new authenticator is valid");
+    assert!(
+        session::load(&db.pool, &session_token).await.unwrap().is_none(),
+        "recovery revokes the existing session"
+    );
     assert_ne!(reset.secret, before, "the secret rotates");
     assert_eq!(reset.sessions_revoked, 1);
 
