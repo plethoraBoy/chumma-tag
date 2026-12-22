@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::extract::{Extension, Form, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use chummatag_admin::backend::{AccountStatus, IdentityAdmin, ModerationApi};
+use chummatag_admin::backend::{AccountStatus, EvidenceContent, IdentityAdmin, ModerationApi};
 use chummatag_admin::bootstrap::{ensure_bootstrap_admin, DEV_MFA_SECRET};
 use chummatag_admin::handlers::{
-    login, reports, resolve_report, set_account_status, LoginForm, ResolveReportForm,
-    SetStatusForm, StatusFilter,
+    evidence, login, report_detail, reports, resolve_report, set_account_status, LoginForm,
+    ResolveReportForm, SetStatusForm, StatusFilter,
 };
 use chummatag_admin::html::escape;
 use chummatag_admin::session::{self, AdminUser};
@@ -18,7 +18,7 @@ use chummatag_admin::AppState;
 use chummatag_authentication::totp;
 use chummatag_common::ApiError;
 use chummatag_contracts::{
-    AdminRole, AppealView, CreateRestrictionAdminRequest, ModerationReport,
+    AdminRole, AppealView, CreateRestrictionAdminRequest, ModerationReport, ReportEvidenceView,
     ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionView,
 };
 use chummatag_test_utils::TestDb;
@@ -35,6 +35,10 @@ struct RecordingModeration {
     listed: Mutex<Vec<(String, String, i64, i64)>>,
     /// How many reports list_reports pretends the queue holds.
     total: usize,
+    /// Evidence returned for any report.
+    evidence: Mutex<Vec<ReportEvidenceView>>,
+    /// (evidence id, actor id) of each content read.
+    content_reads: Mutex<Vec<(Uuid, Uuid)>>,
 }
 
 impl RecordingModeration {
@@ -75,6 +79,38 @@ impl ModerationApi for RecordingModeration {
                 severity: "medium".into(),
             })
             .collect())
+    }
+    async fn get_report(&self, report_id: Uuid) -> Result<ModerationReport, ApiError> {
+        Ok(ModerationReport {
+            id: report_id,
+            reporter_id: Uuid::new_v4(),
+            target_user_id: Uuid::new_v4(),
+            category: "harassment".into(),
+            details: Some("threatening messages".into()),
+            status: "open".into(),
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+            resolution: None,
+            severity: "high".into(),
+        })
+    }
+    async fn report_evidence(&self, _report_id: Uuid) -> Result<Vec<ReportEvidenceView>, ApiError> {
+        Ok(self.evidence.lock().unwrap().clone())
+    }
+    async fn evidence_content(
+        &self,
+        evidence_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<EvidenceContent, ApiError> {
+        self.content_reads
+            .lock()
+            .unwrap()
+            .push((evidence_id, actor_id));
+        Ok(EvidenceContent {
+            mime: "image/png".into(),
+            sha256: "deadbeef".into(),
+            bytes: b"png-data".to_vec(),
+        })
     }
     async fn resolve_report(
         &self,
@@ -474,6 +510,91 @@ async fn reports_page_searches_and_paginates() {
         listed,
         vec![("open".to_string(), "threats & co".to_string(), 26, 25)]
     );
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn evidence_views_are_audited_and_served_safely() {
+    let Some((db, mut state)) = setup().await else {
+        return;
+    };
+    let moderation = Arc::new(RecordingModeration::default());
+    let report_id = Uuid::new_v4();
+    let evidence_id = Uuid::new_v4();
+    moderation
+        .evidence
+        .lock()
+        .unwrap()
+        .push(ReportEvidenceView {
+            id: evidence_id,
+            report_id,
+            submitted_by: Uuid::new_v4(),
+            mime: "image/png".into(),
+            size_bytes: 8,
+            sha256: "a".repeat(64),
+            created_at: chrono::Utc::now(),
+        });
+    state.moderation = Some(moderation.clone());
+    let moderator = admin(AdminRole::Moderator, "csrf");
+
+    // The report page lists the evidence without exposing its bytes.
+    let response = report_detail(
+        State(state.clone()),
+        Extension(moderator.clone()),
+        Path(report_id),
+    )
+    .await
+    .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains(&format!("/admin/evidence/{evidence_id}")));
+    assert!(body.contains("threatening messages"));
+    assert!(!body.contains("png-data"));
+
+    // Viewing serves hardened headers and names the person in the custody log.
+    let response = evidence(
+        State(state.clone()),
+        Extension(moderator.clone()),
+        Path(evidence_id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        response.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"png-data");
+    assert_eq!(
+        moderation.content_reads.lock().unwrap().as_slice(),
+        &[(evidence_id, moderator.admin_id)]
+    );
+
+    // The console audit trail records who opened which evidence.
+    let audit: (String, Option<String>) = sqlx::query_as(
+        "SELECT action, target FROM platform.audit_logs ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.0, "admin.evidence.viewed");
+    assert_eq!(audit.1.as_deref(), Some(evidence_id.to_string().as_str()));
 
     db.drop().await.unwrap();
 }

@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use chummatag_common::ApiError;
 use chummatag_contracts::{
-    AppealView, CreateRestrictionAdminRequest, ModerationReport, ResolveAppealAdminRequest,
-    ResolveReportAdminRequest, RestrictionView,
+    AppealView, CreateRestrictionAdminRequest, ModerationReport, ReportEvidenceView,
+    ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionView,
 };
 
 /// What the console needs from the trust-safety service.
@@ -23,6 +23,15 @@ pub trait ModerationApi: Send + Sync {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<ModerationReport>, ApiError>;
+    async fn get_report(&self, report_id: Uuid) -> Result<ModerationReport, ApiError>;
+    async fn report_evidence(&self, report_id: Uuid) -> Result<Vec<ReportEvidenceView>, ApiError>;
+    /// Fetch evidence bytes on behalf of `actor_id`; the trust-safety service
+    /// records the access in the chain of custody.
+    async fn evidence_content(
+        &self,
+        evidence_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<EvidenceContent, ApiError>;
     async fn resolve_report(
         &self,
         report_id: Uuid,
@@ -51,6 +60,14 @@ pub trait IdentityAdmin: Send + Sync {
         status: &str,
         reason: Option<&str>,
     ) -> Result<(), ApiError>;
+}
+
+/// Evidence bytes plus the metadata needed to serve them safely.
+#[derive(Debug, Clone)]
+pub struct EvidenceContent {
+    pub mime: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Small view of the identity account state shown on the user page.
@@ -141,6 +158,74 @@ impl ModerationApi for HttpModerationApi {
             .json()
             .await
             .map_err(|e| ApiError::unavailable(format!("reports: bad body: {e}")))
+    }
+
+    async fn get_report(&self, report_id: Uuid) -> Result<ModerationReport, ApiError> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/internal/reports/{report_id}")))
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "report")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("report: bad body: {e}")))
+    }
+
+    async fn report_evidence(&self, report_id: Uuid) -> Result<Vec<ReportEvidenceView>, ApiError> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/internal/reports/{report_id}/evidence")))
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        expect_ok(resp, "evidence")
+            .await?
+            .json()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("evidence: bad body: {e}")))
+    }
+
+    async fn evidence_content(
+        &self,
+        evidence_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<EvidenceContent, ApiError> {
+        let resp = self
+            .client
+            .get(self.url(&format!("/internal/evidence/{evidence_id}")))
+            .query(&[("actor_id", actor_id.to_string())])
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("trust-safety unreachable: {e}")))?;
+        let resp = expect_ok(resp, "evidence content").await?;
+        let mime = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let sha256 = resp
+            .headers()
+            .get("x-evidence-sha256")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("evidence content: bad body: {e}")))?
+            .to_vec();
+        Ok(EvidenceContent {
+            mime,
+            sha256,
+            bytes,
+        })
     }
 
     async fn resolve_report(
