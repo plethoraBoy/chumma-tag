@@ -59,7 +59,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Scoped internal service credentials | authentication/internal | Discovered |
 | Least-privilege DB roles used consistently | infra + compose | Partially implemented |
 | Container hardening (non-root, pinned images, caps) | Dockerfile, compose | Discovered |
-| Operational monitoring without secret/content logging | observability + services | Discovered |
+| Operational monitoring without secret/content logging | observability + services | Implemented, Tested: JSON structured logs, `/healthz`, `/readyz` and Prometheus `/metrics` on every service through the shared `serve` bootstrap; aggregates only, never paths/bodies/content (`docs/OPERATIONS.md`). Scrape and alert configuration is deployment-specific |
 | UTF-8 BOM in migration 0011 removed; all migrations clean | `migrations/` | Implemented (byte-level scan clean; fresh-DB run pending) |
 | CI: fmt, clippy, check, tests, Rune compile/tests, DB migration tests | `.github/workflows` | Verified (Actions green on `c2ec521`, PR #2) |
 
