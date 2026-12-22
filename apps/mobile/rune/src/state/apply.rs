@@ -604,6 +604,17 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
             state.trusted_contacts.retain(|contact| contact.id != id);
             state.flash = Some("Trusted contact removed.".into());
         }
+        Action::ReportUser { .. } => {
+            if parse::<ReportAcknowledged>(&first.body).is_some() {
+                state.screen = Screen::Main;
+                state.report_category = "harassment".into();
+                state.report_details = TextEdit::new("");
+                state.flash = Some(
+                    "Report sent. Our safety team will review it. You can also block this person."
+                        .into(),
+                );
+            }
+        }
         Action::Logout => {
             state.sign_out_locally();
             state.flash = Some("Signed out.".into());

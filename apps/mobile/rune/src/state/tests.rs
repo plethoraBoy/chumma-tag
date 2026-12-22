@@ -750,3 +750,26 @@ fn check_ins_and_trusted_contacts_follow_server_responses() {
     );
     assert!(state.trusted_contacts.is_empty());
 }
+
+#[test]
+fn a_sent_report_closes_the_form_and_returns_to_the_chat() {
+    let mut state = signed_in();
+    state.screen = Screen::Report;
+    state.report_category = "threats".into();
+    state.report_details = TextEdit::new("threatened me");
+    apply(
+        &mut state,
+        Action::ReportUser {
+            peer_id: Uuid::new_v4(),
+            conversation_id: Uuid::new_v4(),
+        },
+        vec![Ok(response(json!({
+            "report_id": Uuid::new_v4(),
+            "status": "open",
+        })))],
+    );
+    assert_eq!(state.screen, Screen::Main);
+    assert_eq!(state.report_category, "harassment", "the form resets");
+    assert!(state.report_details.text.is_empty());
+    assert!(state.flash.is_some());
+}

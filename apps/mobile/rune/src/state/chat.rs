@@ -78,6 +78,28 @@ impl State {
             .find(|checkin| checkin.conversation_id == conversation_id)
     }
 
+    /// File a report about the peer of the open conversation. The conversation
+    /// id gives moderators context; the server verifies that both people are
+    /// participants before storing it.
+    pub fn submit_report(&mut self, peer_id: Uuid, conversation_id: Uuid) {
+        let details = self.report_details.text.trim().to_string();
+        let mut body = json!({
+            "target_user_id": peer_id,
+            "category": self.report_category,
+            "conversation_id": conversation_id,
+        });
+        if !details.is_empty() {
+            body["details"] = json!(details);
+        }
+        self.request(
+            Action::ReportUser {
+                peer_id,
+                conversation_id,
+            },
+            vec![PendingCall::post("/v1/safety/reports", body)],
+        );
+    }
+
     /// Send the current message text (used by normal send and plan).
     pub fn send_current_message(&mut self, conversation_id: Uuid) {
         let body = self.message.text.trim().to_string();

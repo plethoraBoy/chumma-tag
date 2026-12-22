@@ -88,6 +88,7 @@ pub enum Screen {
     Interests,
     Emergency,
     SecurityCenter,
+    Report,
     Main,
 }
 
@@ -183,6 +184,11 @@ pub enum Action {
     /// Remove one trusted contact.
     RemoveTrustedContact {
         id: Uuid,
+    },
+    /// File a report about the peer of an open conversation.
+    ReportUser {
+        peer_id: Uuid,
+        conversation_id: Uuid,
     },
     Logout,
     DeleteAccount,

@@ -434,7 +434,7 @@ pub(super) fn chat_thread(state: &State, p: &Palette) -> El {
                 .child(
                     ui::danger_button("Report", "chat-report", p).on_press(|s: &mut State| {
                         s.show_chat_options = false;
-                        s.flash = Some("Report sent. Our safety team will review it.".into());
+                        s.screen = Screen::Report;
                     }),
                 );
             header = header.child(opts);

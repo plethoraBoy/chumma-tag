@@ -91,6 +91,9 @@ pub struct State {
     /// Fields for adding a trusted contact on the Security Centre.
     pub trusted_name: TextEdit,
     pub trusted_phone: TextEdit,
+    /// Report form: the chosen category (contract value) and details.
+    pub report_category: String,
+    pub report_details: TextEdit,
 
     // Sign-in / onboarding forms.
     pub phone: TextEdit,
@@ -181,6 +184,8 @@ impl Default for State {
             trusted_contacts: Vec::new(),
             trusted_name: TextEdit::new(""),
             trusted_phone: TextEdit::new(""),
+            report_category: "harassment".into(),
+            report_details: TextEdit::new(""),
             phone: TextEdit::new(""),
             otp: TextEdit::new(""),
             birthdate: TextEdit::new(""),
