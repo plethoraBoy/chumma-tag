@@ -71,7 +71,7 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 | Discover/Matches/Chats/Security Centre/Safety/Profile screens real | Rune | In progress: Security Centre is a dedicated screen (`screens/security.rs`) with real device/PIN/passcode/keys/backup data and actions; Tested (48 Rune tests). Discover, Matches, Chats, Safety and Profile still to review |
 | Trusted contact + safety check-in persist server-side | contract + Rune + service | Implemented, Tested: safety contracts, `migrations/trust_safety/0003`, owner-scoped endpoints (`/v1/safety/trusted-contacts`, `/v1/safety/checkins`), Rune Security Centre + chat card. 6 trust-safety integration tests and 51 Rune tests pass. Alert delivery to the trusted contact waits on notifications (Workstream H) |
 | Real FCM push delivery with outbox/retries | notification service | Discovered |
-| Admin console sections with real data, RBAC, search/pagination | admin service | Discovered |
+| Admin console sections with real data, RBAC, search/pagination | admin service | Implemented, Tested: server-rendered console with RBAC and audited handlers; the moderation queue now supports search (category, details, user-id prefix) and paginated results (25/page) backed by the trust-safety internal API; 6 admin integration tests pass |
 | Premium UI polish, accessible states, reduced motion | Rune ui/screens | Discovered |
 
 ## P3 - additional one-to-one features

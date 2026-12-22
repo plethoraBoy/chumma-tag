@@ -390,7 +390,10 @@ async fn moderation_count(
         return Ok(Err("TRUST_SAFETY_SERVICE_URL is not configured".into()));
     };
     let result = match kind {
-        "reports" => api.list_reports("open").await.map(|rows| rows.len()),
+        "reports" => api
+            .list_reports("open", "", 1, 0)
+            .await
+            .map(|rows| rows.len()),
         _ => api.list_appeals("open").await.map(|rows| rows.len()),
     };
     Ok(result.map_err(|err| err.to_string()))
@@ -462,9 +465,38 @@ pub async fn dashboard(
 pub struct StatusFilter {
     #[serde(default)]
     pub status: Option<String>,
+    /// Free-text search (reports only).
+    #[serde(default)]
+    pub q: Option<String>,
+    /// 1-based page (reports only).
+    #[serde(default)]
+    pub page: Option<u32>,
 }
 
-fn status_tabs(base: &str, statuses: &[&str], current: &str) -> String {
+/// Rows per page in the moderation queue.
+const REPORT_PAGE_SIZE: i64 = 25;
+
+/// Percent-encode a query value so user text can be put in links safely.
+fn encode_query(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn status_tabs(base: &str, statuses: &[&str], current: &str, search: &str) -> String {
+    let q = if search.is_empty() {
+        String::new()
+    } else {
+        format!("&q={}", encode_query(search))
+    };
     let mut tabs = String::from(r#"<p class="row" style="gap:8px">"#);
     for status in statuses {
         let class = if *status == current {
@@ -473,12 +505,38 @@ fn status_tabs(base: &str, statuses: &[&str], current: &str) -> String {
             "badge"
         };
         tabs.push_str(&format!(
-            r#"<a class="{class}" href="{base}?status={status}">{status}</a> "#,
+            r#"<a class="{class}" href="{base}?status={status}{q}">{status}</a> "#,
             status = escape(status)
         ));
     }
     tabs.push_str("</p>");
     tabs
+}
+
+/// Previous/Next links that keep the current status and search.
+fn pager(base: &str, status: &str, search: &str, page: u32, has_next: bool) -> String {
+    if page == 1 && !has_next {
+        return String::new();
+    }
+    let link = |page: u32, label: &str| {
+        format!(
+            r#"<a class="badge" href="{base}?status={status}&q={q}&page={page}">{label}</a>"#,
+            status = encode_query(status),
+            q = encode_query(search),
+        )
+    };
+    let mut out = String::from(
+        r#"<p class="row" style="gap:8px;align-items:center" role="navigation" aria-label="Pagination">"#,
+    );
+    if page > 1 {
+        out.push_str(&link(page - 1, "Previous"));
+    }
+    out.push_str(&format!(r#"<span class="muted">Page {page}</span>"#));
+    if has_next {
+        out.push_str(&link(page + 1, "Next"));
+    }
+    out.push_str("</p>");
+    out
 }
 
 fn report_row(admin: &AdminUser, report: &ModerationReport) -> String {
@@ -547,17 +605,33 @@ pub async fn reports(
     } else {
         "open".into()
     };
+    let search = filter.q.as_deref().unwrap_or("").trim().to_string();
+    let page = filter.page.unwrap_or(1).max(1);
+    let offset = i64::from(page - 1) * REPORT_PAGE_SIZE;
 
     let mut notice = String::new();
     let mut rows = String::new();
+    let mut has_next = false;
     match &state.moderation {
-        Some(api) => match api.list_reports(&status).await {
-            Ok(reports) => {
+        Some(api) => match api
+            .list_reports(&status, &search, REPORT_PAGE_SIZE + 1, offset)
+            .await
+        {
+            Ok(mut reports) => {
+                has_next = reports.len() as i64 > REPORT_PAGE_SIZE;
+                reports.truncate(REPORT_PAGE_SIZE as usize);
                 for report in &reports {
                     rows.push_str(&report_row(&admin, report));
                 }
                 if reports.is_empty() {
-                    notice = r#"<div class="notice">No reports match this filter.</div>"#.into();
+                    notice = if search.is_empty() {
+                        r#"<div class="notice">No reports match this filter.</div>"#.into()
+                    } else {
+                        format!(
+                            r#"<div class="notice">No reports match “{}”.</div>"#,
+                            escape(&search)
+                        )
+                    };
                 }
             }
             Err(err) => {
@@ -572,17 +646,29 @@ pub async fn reports(
         }
     }
 
+    let search_form = format!(
+        r#"<form class="row" method="get" action="/admin/reports" role="search" style="gap:8px;margin:14px 0">
+<input type="hidden" name="status" value="{status}">
+<div style="flex:1 1 320px"><label for="report-search">Search reports</label>
+<input id="report-search" name="q" type="search" value="{q}" placeholder="Category, details or user id"></div>
+<button type="submit" style="margin-top:0">Search</button></form>"#,
+        status = escape(&status),
+        q = escape(&search),
+    );
+
     let body = format!(
         r#"<h1>Reports</h1>
-{}{notice}
+{}{search_form}{notice}
 <div class="card"><table>
 <thead><tr><th>Target</th><th>Category</th><th>Status</th><th>Filed</th><th>Action</th></tr></thead>
-<tbody>{rows}</tbody></table></div>"#,
+<tbody>{rows}</tbody></table></div>{pager}"#,
         status_tabs(
             "/admin/reports",
             &["open", "escalated", "resolved", "dismissed", "all"],
-            &status
+            &status,
+            &search,
         ),
+        pager = pager("/admin/reports", &status, &search, page, has_next),
     );
     Ok(html::page("Reports", &admin, &body).into_response())
 }
@@ -738,7 +824,8 @@ pub async fn appeals(
         status_tabs(
             "/admin/appeals",
             &["open", "accepted", "rejected", "all"],
-            &status
+            &status,
+            "",
         ),
     );
     Ok(html::page("Appeals", &admin, &body).into_response())
