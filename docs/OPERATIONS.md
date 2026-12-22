@@ -10,7 +10,7 @@ Every service (and the API gateway) serves:
 | Endpoint | Meaning |
 |---|---|
 | `GET /healthz` | Liveness. The process is up; no dependency is checked. |
-| `GET /readyz` | Readiness. Runs `SELECT 1` against PostgreSQL; returns 503 when the database is unreachable. |
+| `GET /readyz` | Readiness. Runs `SELECT 1` against PostgreSQL (and checks the shared rate-limit store when the gateway is configured with `REDIS_URL`); returns 503 when a dependency is unreachable. |
 
 Point orchestrator liveness probes at `/healthz` and readiness probes at
 `/readyz`. A failing `/readyz` means "do not send traffic", not "restart".
