@@ -12,7 +12,16 @@ x-backend: &backend
     - .env
   environment:
     DATABASE_URL: "postgres://chummatag:${POSTGRES_PASSWORD:-chummatag_dev_password}@postgres:5432/chummatag"
+    # Migrations use DATABASE_URL (the owner); each service serves requests
+    # from its own least-privilege role. See infrastructure/postgres/service_grants.sql.
+    IDENTITY_DATABASE_URL: "postgres://chummatag_identity:chummatag_identity_dev_password@postgres:5432/chummatag"
+    PROFILE_DATABASE_URL: "postgres://chummatag_profile:chummatag_profile_dev_password@postgres:5432/chummatag"
+    DISCOVERY_DATABASE_URL: "postgres://chummatag_discovery:chummatag_discovery_dev_password@postgres:5432/chummatag"
+    MATCHING_DATABASE_URL: "postgres://chummatag_matching:chummatag_matching_dev_password@postgres:5432/chummatag"
     CHAT_DATABASE_URL: "postgres://chummatag_chat:chummatag_chat_dev_password@postgres:5432/chummatag"
+    TRUST_SAFETY_DATABASE_URL: "postgres://chummatag_trust_safety:chummatag_trust_safety_dev_password@postgres:5432/chummatag"
+    NOTIFICATION_DATABASE_URL: "postgres://chummatag_notification:chummatag_notification_dev_password@postgres:5432/chummatag"
+    ADMIN_DATABASE_URL: "postgres://chummatag_admin:chummatag_admin_dev_password@postgres:5432/chummatag"
     IDENTITY_SERVICE_URL: "http://identity-service:8081"
     PROFILE_SERVICE_URL: "http://profile-service:8082"
     DISCOVERY_SERVICE_URL: "http://discovery-service:8083"
