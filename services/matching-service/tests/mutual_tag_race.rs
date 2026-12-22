@@ -4,13 +4,21 @@
 //! advisory lock serializes them; the unique constraint on matches.pair_id is
 //! the backstop.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
-use chummatag_authentication::TokenService;
+use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_common::ApiError;
-use chummatag_contracts::{DecisionStatus, InternalPairView, TagDecision};
-use chummatag_matching::{handlers::decide, AppState};
+use chummatag_contracts::{
+    DecisionStatus, InternalCreateConversationRequest, InternalPairView, TagDecision,
+    UnmatchRequest,
+};
+use chummatag_matching::{
+    handlers::{decide, unmatch},
+    outbox, AppState,
+};
+use chummatag_platform_adapters::ChatOpener;
 use chummatag_test_utils::TestDb;
 use uuid::Uuid;
 
@@ -222,5 +230,73 @@ async fn restricted_users_cannot_decide() {
         .await
         .unwrap();
     assert!(decide(&state, &pair, a, TagDecision::Tag).await.is_ok());
+    db.drop().await.unwrap();
+}
+
+struct RecordingChat {
+    closed: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait]
+impl ChatOpener for RecordingChat {
+    async fn open_conversation(
+        &self,
+        _request: &InternalCreateConversationRequest,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    async fn close_conversation(&self, match_id: Uuid) -> Result<(), ApiError> {
+        self.closed.lock().unwrap().push(match_id);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn unmatch_closes_the_conversation_through_the_outbox() {
+    let Some((db, state)) = setup().await else {
+        return;
+    };
+    let chat = Arc::new(RecordingChat {
+        closed: Mutex::new(Vec::new()),
+    });
+    let state = AppState {
+        chat: Some(chat.clone()),
+        ..state
+    };
+
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let pair = pair_between(a, b);
+    decide(&state, &pair, a, TagDecision::Tag).await.unwrap();
+    let matched = decide(&state, &pair, b, TagDecision::Tag).await.unwrap();
+    let match_id = matched.match_id.expect("a match was created");
+
+    let _ = unmatch(
+        axum::extract::State(state.clone()),
+        AuthUser {
+            user_id: a,
+            session_id: Uuid::new_v4(),
+            roles: vec!["user".into()],
+        },
+        axum::extract::Path(match_id),
+        axum::Json(UnmatchRequest {
+            reason: Some("done".into()),
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Only the unmatch event needs a consumer here.
+    sqlx::query("DELETE FROM matching.outbox_events WHERE event_type <> 'match.unmatched'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    outbox::dispatch_pending(&state).await.unwrap();
+    assert_eq!(
+        chat.closed.lock().unwrap().as_slice(),
+        [match_id],
+        "the chat conversation for the match is closed"
+    );
+
     db.drop().await.unwrap();
 }

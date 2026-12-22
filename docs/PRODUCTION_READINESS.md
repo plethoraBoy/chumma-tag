@@ -40,9 +40,9 @@ never counted as participants. No group chat, group matching, rooms or feeds.
 |---|---|---|
 | Conversation has exactly two participants (DB-enforced) | `migrations/messaging/0012_one_to_one_integrity.sql` | Tested (`one_to_one_integrity`) |
 | Conversation creation validates match, consent, block, status | chat `internal_create_conversation` | In progress (pair/match dedupe done; match/block lookup pending) |
-| Mutual Tag only; skip/expired/blocked/suspended cannot match | matching handlers | Discovered |
-| Duplicate concurrent matches impossible | matching + DB uniques | Discovered |
-| Unmatch closes conversation | matching handlers | Discovered |
+| Mutual Tag only; skip/expired/blocked/suspended cannot match | matching handlers | Tested for skip, expiry, blocks and restrictions (`tag_then_skip_never_matches`, `blocked_users_cannot_decide`, `restricted_users_cannot_decide`, `outsider_cannot_decide_and_expired_pair_returns_expired`); the account-suspension path still to confirm |
+| Duplicate concurrent matches impossible | matching + DB uniques | Tested (`concurrent_mutual_tags_create_exactly_one_match`: the advisory lock serializes, the unique pair index is the backstop) |
+| Unmatch closes conversation | matching handlers | Tested (`unmatch_closes_the_conversation_through_the_outbox`) |
 | Discovery filters blocks, status, mutual age range | discovery handlers | Partially implemented |
 | Real backend reporting (category, target, conversation, state) | trust-safety + Rune UI | Implemented, Tested: server validates target existence, duplicate suppression and conversation membership (reporter and target must be participants); the Rune Report screen offers all categories, optional details and posts the conversation context |
 | Consent-based evidence submission with audit | trust-safety + admin | Discovered |
