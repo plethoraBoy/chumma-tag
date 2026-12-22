@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use chummatag_contracts::NotificationItem;
 
-use crate::AppState;
+use crate::{AppState, PushError};
 
 pub struct DispatchOutcome {
     pub processed: usize,
@@ -18,14 +18,22 @@ pub struct DispatchOutcome {
 
 const MAX_ATTEMPTS: i32 = 10;
 
+/// Seconds to wait before re-attempting a failed push: 10s doubling per
+/// attempt, capped at one hour.
+pub fn retry_delay_seconds(attempts: i32) -> i64 {
+    let shift = attempts.clamp(0, 12) as u32;
+    (10i64 << shift).min(3600)
+}
+
 /// Raw row from `notifications.notifications` for push delivery.
 type PushNotificationRow = (String, String, String, Option<DateTime<Utc>>, DateTime<Utc>);
 
 pub async fn dispatch_pending(state: &AppState) -> anyhow::Result<DispatchOutcome> {
     let mut tx = state.pool.begin().await?;
-    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
-        "SELECT id, payload FROM notifications.outbox_events
+    let rows: Vec<(Uuid, Value, i32)> = sqlx::query_as(
+        "SELECT id, payload, attempts FROM notifications.outbox_events
          WHERE processed_at IS NULL AND attempts < $1
+           AND (next_attempt_at IS NULL OR next_attempt_at <= now())
          ORDER BY created_at LIMIT 20
          FOR UPDATE SKIP LOCKED",
     )
@@ -35,7 +43,7 @@ pub async fn dispatch_pending(state: &AppState) -> anyhow::Result<DispatchOutcom
 
     let mut processed = 0;
     let mut failed = 0;
-    for (id, payload) in rows {
+    for (id, payload, attempts) in rows {
         match deliver(state, &payload).await {
             Ok(()) => {
                 sqlx::query(
@@ -50,10 +58,13 @@ pub async fn dispatch_pending(state: &AppState) -> anyhow::Result<DispatchOutcom
             Err(err) => {
                 sqlx::query(
                     "UPDATE notifications.outbox_events
-                     SET attempts = attempts + 1, last_error = $2 WHERE id = $1",
+                     SET attempts = attempts + 1, last_error = $2,
+                         next_attempt_at = now() + make_interval(secs => $3)
+                     WHERE id = $1",
                 )
                 .bind(id)
                 .bind(&err)
+                .bind(retry_delay_seconds(attempts) as f64)
                 .execute(&mut *tx)
                 .await?;
                 failed += 1;
@@ -111,8 +122,23 @@ async fn deliver(state: &AppState, payload: &Value) -> Result<(), String> {
     };
     let mut errors = Vec::new();
     for (token, platform) in tokens {
-        if let Err(err) = state.push.send(&token, &platform, &item).await {
-            errors.push(format!("{platform}: {err}"));
+        match state.push.send(&token, &platform, &item).await {
+            Ok(()) => {}
+            Err(PushError::Unregistered(reason)) => {
+                // A dead token is not worth retrying: revoke it so the next
+                // event does not keep paying for the same failure. The device
+                // revives it by registering again.
+                sqlx::query(
+                    "UPDATE notifications.device_tokens SET revoked_at = now()
+                     WHERE token = $1 AND revoked_at IS NULL",
+                )
+                .bind(&token)
+                .execute(&state.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                tracing::info!(platform, error = %reason, "revoked an unregistered push token");
+            }
+            Err(PushError::Retryable(reason)) => errors.push(format!("{platform}: {reason}")),
         }
     }
     if errors.is_empty() {
@@ -141,4 +167,17 @@ pub fn spawn_worker(state: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_doubles_and_is_capped() {
+        assert_eq!(retry_delay_seconds(0), 10);
+        assert_eq!(retry_delay_seconds(1), 20);
+        assert_eq!(retry_delay_seconds(5), 320);
+        assert_eq!(retry_delay_seconds(20), 3600, "never longer than an hour");
+    }
 }

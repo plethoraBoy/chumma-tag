@@ -603,6 +603,8 @@ dependencies = [
  "chummatag-observability",
  "chummatag-test-utils",
  "http",
+ "jsonwebtoken",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
