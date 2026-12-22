@@ -23,6 +23,41 @@ tokens carry no `sid`) and no client used it. If an external identity provider
 is ever added, it must be integrated at the identity edge (exchange for an
 identity-issued session), never by mixing validators.
 
+## Internal service authentication
+
+The services talk to each other over internal routes that the gateway never
+exposes. There is no single shared internal token:
+
+- Each calling service has its own credential,
+  `INTERNAL_CREDENTIAL_<SERVICE>` (for example
+  `INTERNAL_CREDENTIAL_CHAT_SERVICE`). It sends it in the `x-internal-token`
+  header, which the gateway strips from every inbound request.
+- Each receiving service holds a code-defined ACL of caller to allowed
+  scopes, and every group of internal routes declares the scope it requires.
+  A valid credential without the scope gets `403`; an unknown or missing
+  credential gets `401`.
+- Credentials are compared in constant time against every configured caller
+  (no early exit), and duplicate caller names or duplicate tokens are refused
+  when the credential set is built.
+
+| Receiver | Accepted callers and scopes |
+|---|---|
+| identity | discovery `identity:status:read`; admin `identity:status:read`, `identity:status:write` |
+| profile | matching `profile:read`, `profile:social:write`; chat `profile:read`; discovery `profile:read`, `profile:preferences:read`; identity `profile:purge` |
+| discovery | matching `discovery:pair:read`; identity `discovery:purge` |
+| matching | trust-safety `matching:block:write`; identity `matching:purge` |
+| chat | matching `chat:conversation:write`; trust-safety `chat:members:read`; identity `chat:purge` |
+| trust-safety | admin `trust:moderation`; identity `trust:purge` |
+| notification | matching `notification:send`; identity `notification:purge` |
+
+Development falls back to a distinct per-caller placeholder so local services
+still authenticate each other. Production requires strong, distinct values:
+`Settings::validate` rejects placeholders, values under 32 characters and
+credentials reused across callers. In a real deployment each service should
+receive only its own credential plus the credentials of the callers it accepts
+(managed by the secrets manager, see `docs/SECURITY_SPEC_GAP.md`). Rotating a
+credential means updating the caller and every receiver that accepts it.
+
 ## Admin MFA recovery
 
 There is deliberately no in-console recovery: an admin who cannot produce a
@@ -90,8 +125,9 @@ rejects `DEV_OTP_CODE` at startup (`Settings::validate`).
 
 `Settings::validate` refuses to start a production process with: local OTP
 delivery, the log SMS provider, missing provider credentials, weak or
-placeholder `JWT_SECRET` / `OTP_PEPPER` / `INTERNAL_SERVICE_TOKEN`, a pepper
-equal to the JWT secret, a development admin password or MFA seed,
-`DEV_OTP_CODE`, `SEED_DEV_DATA`, or the development database password.
+placeholder `JWT_SECRET` / `OTP_PEPPER`, a weak, placeholder or reused
+internal service credential, a pepper equal to the JWT secret, a development
+admin password or MFA seed, `DEV_OTP_CODE`, `SEED_DEV_DATA`, or the
+development database password.
 Unknown `APP_ENV`, `AUTH_MODE` or `SMS_PROVIDER` values are startup errors, not
 silent fallbacks.

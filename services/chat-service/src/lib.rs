@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::middleware;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
-use chummatag_authentication::{require_auth, require_internal, TokenService};
+use chummatag_authentication::{require_auth, with_internal_scope, InternalAuth, TokenService};
 use chummatag_config::Settings;
 use chummatag_contracts::ChatServerEvent;
 use chummatag_platform_adapters::ProfileLookup;
@@ -25,6 +25,13 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub const NOTIFY_CHANNEL: &str = "chummatag_chat";
+
+/// Scopes granted on this service's internal routes.
+pub mod scopes {
+    pub const CONVERSATION_WRITE: &str = "chat:conversation:write";
+    pub const MEMBERS_READ: &str = "chat:members:read";
+    pub const PURGE: &str = "chat:purge";
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -110,28 +117,43 @@ pub fn router(state: AppState) -> Router {
         .route("/media/chat/{file}", get(handlers::download_attachment))
         .route_layer(middleware::from_fn_with_state(auth_state, require_auth));
 
-    let internal_state = state.settings.internal_service_token.clone();
-    let internal = Router::new()
-        .route(
-            "/internal/conversations",
-            post(handlers::internal_create_conversation),
-        )
-        .route(
-            "/internal/conversations/{match_id}/close",
-            post(handlers::internal_close_conversation),
-        )
-        .route(
+    let internal_auth = InternalAuth::from_settings(
+        &state.settings,
+        &[
+            ("matching-service", &[scopes::CONVERSATION_WRITE]),
+            ("trust-safety-service", &[scopes::MEMBERS_READ]),
+            ("identity-service", &[scopes::PURGE]),
+        ],
+    );
+    let internal = with_internal_scope(
+        Router::new()
+            .route(
+                "/internal/conversations",
+                post(handlers::internal_create_conversation),
+            )
+            .route(
+                "/internal/conversations/{match_id}/close",
+                post(handlers::internal_close_conversation),
+            ),
+        &internal_auth,
+        scopes::CONVERSATION_WRITE,
+    )
+    .merge(with_internal_scope(
+        Router::new().route(
             "/internal/conversations/{id}/members",
             get(handlers::internal_conversation_members),
-        )
-        .route(
+        ),
+        &internal_auth,
+        scopes::MEMBERS_READ,
+    ))
+    .merge(with_internal_scope(
+        Router::new().route(
             "/internal/users/{id}/data",
             delete(handlers::internal_purge),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            internal_state,
-            require_internal,
-        ));
+        ),
+        &internal_auth,
+        scopes::PURGE,
+    ));
 
     protected.merge(internal).with_state(state)
 }

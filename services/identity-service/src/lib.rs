@@ -10,10 +10,16 @@ use std::sync::Arc;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::Router;
-use chummatag_authentication::{require_auth, TokenService};
+use chummatag_authentication::{require_auth, with_internal_scope, InternalAuth, TokenService};
 use chummatag_config::{Settings, SmsProvider};
 use chummatag_platform_adapters::{LogSms, SmsSender, TwilioSms};
 use sqlx::postgres::PgPool;
+
+/// Scopes granted on this service's internal routes.
+pub mod scopes {
+    pub const STATUS_READ: &str = "identity:status:read";
+    pub const STATUS_WRITE: &str = "identity:status:write";
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -66,17 +72,34 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/account", delete(handlers::delete_account))
         .route_layer(middleware::from_fn_with_state(auth_state, require_auth));
 
-    // Internal API: only reachable with the shared service token.
-    let internal_state = state.settings.internal_service_token.clone();
-    let internal = Router::new()
-        .route(
+    // Internal API: never exposed through the gateway; each caller is
+    // authorized by its own credential and scope.
+    let internal_auth = InternalAuth::from_settings(
+        &state.settings,
+        &[
+            ("discovery-service", &[scopes::STATUS_READ]),
+            (
+                "admin-service",
+                &[scopes::STATUS_READ, scopes::STATUS_WRITE],
+            ),
+        ],
+    );
+    let internal = with_internal_scope(
+        Router::new().route(
             "/internal/users/{id}/status",
-            get(handlers::internal_user_status).post(handlers::internal_set_status),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            internal_state,
-            chummatag_authentication::require_internal,
-        ));
+            get(handlers::internal_user_status),
+        ),
+        &internal_auth,
+        scopes::STATUS_READ,
+    )
+    .merge(with_internal_scope(
+        Router::new().route(
+            "/internal/users/{id}/status",
+            post(handlers::internal_set_status),
+        ),
+        &internal_auth,
+        scopes::STATUS_WRITE,
+    ));
 
     public.merge(protected).merge(internal).with_state(state)
 }

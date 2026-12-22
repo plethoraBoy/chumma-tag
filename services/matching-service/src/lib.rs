@@ -14,12 +14,19 @@ use std::sync::Arc;
 use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
-use chummatag_authentication::{require_auth, require_internal, TokenService};
+use chummatag_authentication::{require_auth, with_internal_scope, InternalAuth, TokenService};
 use chummatag_config::Settings;
 use chummatag_platform_adapters::{
     ChatOpener, DiscoveryLookup, Notifier, ProfileLookup, SocialEvents,
 };
 use sqlx::postgres::PgPool;
+
+/// Scopes granted on this service's internal routes.
+pub mod scopes {
+    pub const MATCH_READ: &str = "matching:match:read";
+    pub const BLOCK_WRITE: &str = "matching:block:write";
+    pub const PURGE: &str = "matching:purge";
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -49,18 +56,33 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/matching/matches/{id}/unmatch", post(handlers::unmatch))
         .route_layer(middleware::from_fn_with_state(auth_state, require_auth));
 
-    let internal_state = state.settings.internal_service_token.clone();
-    let internal = Router::new()
-        .route("/internal/matches/{id}", get(handlers::internal_match))
-        .route("/internal/blocks", post(handlers::internal_block_pair))
-        .route(
+    let internal_auth = InternalAuth::from_settings(
+        &state.settings,
+        &[
+            ("trust-safety-service", &[scopes::BLOCK_WRITE]),
+            ("identity-service", &[scopes::PURGE]),
+            // No caller consumes match reads over HTTP yet (chat reads
+            // matching.matches under its own restricted DB role).
+        ],
+    );
+    let internal = with_internal_scope(
+        Router::new().route("/internal/matches/{id}", get(handlers::internal_match)),
+        &internal_auth,
+        scopes::MATCH_READ,
+    )
+    .merge(with_internal_scope(
+        Router::new().route("/internal/blocks", post(handlers::internal_block_pair)),
+        &internal_auth,
+        scopes::BLOCK_WRITE,
+    ))
+    .merge(with_internal_scope(
+        Router::new().route(
             "/internal/users/{id}/data",
             axum::routing::delete(handlers::internal_purge),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            internal_state,
-            require_internal,
-        ));
+        ),
+        &internal_auth,
+        scopes::PURGE,
+    ));
 
     protected.merge(internal).with_state(state)
 }

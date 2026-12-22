@@ -19,11 +19,15 @@ async fn main() -> anyhow::Result<()> {
     // Serve from this service's own least-privilege role when configured.
     let pool = chummatag_database::connect_service(&settings, "trust_safety").await?;
     let tokens = TokenService::from_settings(&settings)?;
+    let internal = settings
+        .internal_credential("trust-safety-service")
+        .ok_or_else(|| {
+            anyhow::anyhow!("INTERNAL_CREDENTIAL_TRUST_SAFETY_SERVICE is required in production")
+        })?;
     let matches: Option<Arc<dyn MatchCloser>> =
-        HttpMatchCloser::from_env(&settings.internal_service_token)
-            .map(|c| Arc::new(c) as Arc<dyn MatchCloser>);
+        HttpMatchCloser::from_env(internal).map(|c| Arc::new(c) as Arc<dyn MatchCloser>);
     let conversations: Option<Arc<dyn ConversationLookup>> =
-        HttpConversationLookup::from_env(&settings.internal_service_token)
+        HttpConversationLookup::from_env(internal)
             .map(|c| Arc::new(c) as Arc<dyn ConversationLookup>);
     let state = AppState {
         pool: pool.clone(),

@@ -471,3 +471,89 @@ async fn account_deletion_is_durable_and_revokes_access() {
     }
     db.drop().await.unwrap();
 }
+
+async fn call_internal(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        req = req.header("x-internal-token", token);
+    }
+    let req = match body {
+        Some(body) => req
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let value: Value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+#[tokio::test]
+async fn internal_routes_accept_only_scoped_callers() {
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    let settings = Settings::load().expect("settings");
+    let credential = |service: &str| {
+        settings
+            .internal_credential(service)
+            .expect("development credential")
+            .to_string()
+    };
+    let (discovery, admin, chat) = (
+        credential("discovery-service"),
+        credential("admin-service"),
+        credential("chat-service"),
+    );
+
+    let (access, _) = sign_in(&app, "+15550197777").await;
+    let (_, me) = call(&app, "GET", "/v1/auth/me", Some(&access), None).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_string();
+    let uri = format!("/internal/users/{user_id}/status");
+
+    // No credential, and a caller this service does not accept.
+    for token in [None, Some(chat.as_str())] {
+        let (status, _) = call_internal(&app, "GET", &uri, token, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "token {token:?}");
+    }
+    // The accepted read-only caller can read.
+    let (status, body) = call_internal(&app, "GET", &uri, Some(&discovery), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Read does not imply write.
+    let (status, _) = call_internal(
+        &app,
+        "POST",
+        &uri,
+        Some(&discovery),
+        Some(json!({ "status": "active" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The admin caller may write.
+    let (status, _) = call_internal(
+        &app,
+        "POST",
+        &uri,
+        Some(&admin),
+        Some(json!({ "status": "active" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    db.drop().await.unwrap();
+}

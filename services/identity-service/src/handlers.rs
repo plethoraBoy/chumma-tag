@@ -608,6 +608,11 @@ async fn dispatch_deletion_task(
     let Some(base) = std::env::var(env_key).ok().filter(|v| !v.trim().is_empty()) else {
         return Err(format!("{service} service URL is not configured"));
     };
+    let Some(token) = state.settings.internal_credential("identity-service") else {
+        return Err(format!(
+            "identity-service internal credential is not configured for {service}"
+        ));
+    };
     let url = format!(
         "{}/internal/users/{}/data",
         base.trim_end_matches('/'),
@@ -615,7 +620,7 @@ async fn dispatch_deletion_task(
     );
     match client
         .delete(url)
-        .header("x-internal-token", &state.settings.internal_service_token)
+        .header("x-internal-token", token)
         .send()
         .await
     {

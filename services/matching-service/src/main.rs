@@ -21,7 +21,12 @@ async fn main() -> anyhow::Result<()> {
     let pool = chummatag_database::connect_service(&settings, "matching").await?;
     let tokens = TokenService::from_settings(&settings)?;
 
-    let token = settings.internal_service_token.clone();
+    let token = settings
+        .internal_credential("matching-service")
+        .ok_or_else(|| {
+            anyhow::anyhow!("INTERNAL_CREDENTIAL_MATCHING_SERVICE is required in production")
+        })?
+        .to_string();
     let discovery: Option<Arc<dyn DiscoveryLookup>> =
         HttpDiscoveryLookup::from_env(&token).map(|c| Arc::new(c) as Arc<dyn DiscoveryLookup>);
     let profiles: Option<Arc<dyn ProfileLookup>> =

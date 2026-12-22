@@ -355,6 +355,9 @@ async fn profile_hints(state: &AppState, a: Uuid, b: Uuid) -> ProfileHints {
     else {
         return ProfileHints::default();
     };
+    let Some(token) = state.settings.internal_credential("discovery-service") else {
+        return ProfileHints::default();
+    };
     let url = format!("{base}/internal/profiles/hints");
     let query = HintsQuery {
         users: format!("{a},{b}"),
@@ -362,7 +365,7 @@ async fn profile_hints(state: &AppState, a: Uuid, b: Uuid) -> ProfileHints {
     match reqwest::Client::new()
         .get(&url)
         .query(&[("users", query.users)])
-        .header("x-internal-token", &state.settings.internal_service_token)
+        .header("x-internal-token", token)
         .timeout(std::time::Duration::from_secs(2))
         .send()
         .await
@@ -401,11 +404,12 @@ fn within_ranges(me: AgeWindow, peer: AgeWindow) -> bool {
     visible_to_me && visible_to_peer
 }
 
-/// GET an internal service endpoint with the shared service token.
+/// GET an internal service endpoint with discovery's own service credential.
 async fn internal_json(state: &AppState, url: &str) -> Option<serde_json::Value> {
+    let token = state.settings.internal_credential("discovery-service")?;
     reqwest::Client::new()
         .get(url)
-        .header("x-internal-token", &state.settings.internal_service_token)
+        .header("x-internal-token", token)
         .timeout(std::time::Duration::from_secs(2))
         .send()
         .await

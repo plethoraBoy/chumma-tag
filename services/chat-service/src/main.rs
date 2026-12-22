@@ -18,9 +18,13 @@ async fn main() -> anyhow::Result<()> {
     // Serve from this service's own least-privilege role when configured.
     let pool = chummatag_database::connect_service(&settings, "chat").await?;
     let tokens = TokenService::from_settings(&settings)?;
+    let internal = settings
+        .internal_credential("chat-service")
+        .ok_or_else(|| {
+            anyhow::anyhow!("INTERNAL_CREDENTIAL_CHAT_SERVICE is required in production")
+        })?;
     let profiles: Option<Arc<dyn ProfileLookup>> =
-        HttpProfileLookup::from_env(&settings.internal_service_token)
-            .map(|c| Arc::new(c) as Arc<dyn ProfileLookup>);
+        HttpProfileLookup::from_env(internal).map(|c| Arc::new(c) as Arc<dyn ProfileLookup>);
     let (events, _rx) = broadcast::channel::<ChatEnvelope>(1024);
     let state = AppState {
         pool: pool.clone(),

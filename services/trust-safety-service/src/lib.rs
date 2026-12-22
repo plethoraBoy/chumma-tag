@@ -12,10 +12,17 @@ use std::sync::Arc;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::Router;
-use chummatag_authentication::{require_auth, require_internal, TokenService};
+use chummatag_authentication::{require_auth, with_internal_scope, InternalAuth, TokenService};
 use chummatag_config::Settings;
 use chummatag_platform_adapters::{ConversationLookup, MatchCloser};
 use sqlx::postgres::PgPool;
+
+/// Scopes granted on this service's internal routes.
+pub mod scopes {
+    pub const BLOCK_READ: &str = "trust:block:read";
+    pub const MODERATION: &str = "trust:moderation";
+    pub const PURGE: &str = "trust:purge";
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -70,38 +77,54 @@ pub fn router(state: AppState) -> Router {
         )
         .route_layer(middleware::from_fn_with_state(auth_state, require_auth));
 
-    let internal_state = state.settings.internal_service_token.clone();
-    let internal = Router::new()
-        .route(
+    let internal_auth = InternalAuth::from_settings(
+        &state.settings,
+        &[
+            ("admin-service", &[scopes::MODERATION]),
+            ("identity-service", &[scopes::PURGE]),
+            // No caller consumes block checks over HTTP yet; matching and
+            // chat enforce blocks through their own data paths.
+        ],
+    );
+    let internal = with_internal_scope(
+        Router::new().route(
             "/internal/blocks/{a}/{b}",
             get(handlers::internal_block_check),
-        )
-        .route("/internal/reports", get(handlers::internal_list_reports))
-        .route(
-            "/internal/reports/{id}/resolve",
-            post(handlers::internal_resolve_report),
-        )
-        .route(
-            "/internal/restrictions",
-            post(handlers::internal_create_restriction),
-        )
-        .route(
-            "/internal/users/{id}/restrictions",
-            get(handlers::internal_user_restrictions),
-        )
-        .route("/internal/appeals", get(handlers::internal_list_appeals))
-        .route(
-            "/internal/appeals/{id}/resolve",
-            post(handlers::internal_resolve_appeal),
-        )
-        .route(
+        ),
+        &internal_auth,
+        scopes::BLOCK_READ,
+    )
+    .merge(with_internal_scope(
+        Router::new()
+            .route("/internal/reports", get(handlers::internal_list_reports))
+            .route(
+                "/internal/reports/{id}/resolve",
+                post(handlers::internal_resolve_report),
+            )
+            .route(
+                "/internal/restrictions",
+                post(handlers::internal_create_restriction),
+            )
+            .route(
+                "/internal/users/{id}/restrictions",
+                get(handlers::internal_user_restrictions),
+            )
+            .route("/internal/appeals", get(handlers::internal_list_appeals))
+            .route(
+                "/internal/appeals/{id}/resolve",
+                post(handlers::internal_resolve_appeal),
+            ),
+        &internal_auth,
+        scopes::MODERATION,
+    ))
+    .merge(with_internal_scope(
+        Router::new().route(
             "/internal/users/{id}/data",
             delete(handlers::internal_purge),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            internal_state,
-            require_internal,
-        ));
+        ),
+        &internal_auth,
+        scopes::PURGE,
+    ));
 
     protected.merge(internal).with_state(state)
 }
