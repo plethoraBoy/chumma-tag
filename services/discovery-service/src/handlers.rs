@@ -683,6 +683,10 @@ pub async fn crossed_paths(
         if !within_ranges(me, person_window(&state, peer, &mut windows).await) {
             continue;
         }
+        // A block is an immediate hard stop, even for a pair that already exists.
+        if chummatag_database::safety::blocks_between(&state.pool, user.user_id, peer).await? {
+            continue;
+        }
         cards.push(
             build_card(
                 &state,
