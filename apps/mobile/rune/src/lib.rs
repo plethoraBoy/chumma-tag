@@ -23,7 +23,11 @@ pub use state::State;
 
 /// Pure in-app back navigation; returns true when it handled the gesture.
 pub fn nav_back(state: &mut State) -> bool {
-    if state.screen == state::Screen::Emergency {
+    if state.screen == state::Screen::Report {
+        // Keep the conversation open behind the report form.
+        state.screen = state::Screen::Main;
+        true
+    } else if state.screen == state::Screen::Emergency {
         state.screen = state::Screen::Main;
         true
     } else if state.screen == state::Screen::SecurityCenter {
@@ -372,5 +376,42 @@ mod tests {
         assert!(rt.find("checkin").is_some());
         assert!(rt.find("checkin-ok").is_some());
         assert!(rt.find("checkin-cancel").is_some());
+    }
+
+    #[test]
+    fn report_screen_offers_categories_and_submits() {
+        let mut state = State::default();
+        state.screen = Screen::Report;
+        let conversation = uuid::Uuid::new_v4();
+        state.open_conversation = Some(conversation);
+        state.conversations = vec![models::ConversationSummary {
+            id: conversation,
+            match_id: uuid::Uuid::new_v4(),
+            peer: models::PeerSummary {
+                user_id: uuid::Uuid::new_v4(),
+                display_name: "Kai".into(),
+                avatar_url: None,
+            },
+            updated_at: chrono::Utc::now(),
+            last_message: None,
+            unread_count: 0,
+            status: "active".into(),
+        }];
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("report-categories").is_some());
+        assert!(rt.find("report-details").is_some());
+        assert!(rt.find("report-submit").is_some());
+    }
+
+    #[test]
+    fn back_leaves_the_report_form_without_closing_the_chat() {
+        let mut state = State::default();
+        state.screen = Screen::Report;
+        let conversation = uuid::Uuid::new_v4();
+        state.open_conversation = Some(conversation);
+        assert!(nav_back(&mut state));
+        assert_eq!(state.screen, Screen::Main);
+        assert_eq!(state.open_conversation, Some(conversation));
     }
 }

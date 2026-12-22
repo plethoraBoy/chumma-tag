@@ -350,6 +350,12 @@ pub struct TrustedContactsResponse {
     pub contacts: Vec<TrustedContact>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReportAcknowledged {
+    pub report_id: Uuid,
+    pub status: String,
+}
+
 /// A running safety check-in, with the deadline the server computed.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SafetyCheckIn {

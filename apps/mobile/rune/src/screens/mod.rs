@@ -34,6 +34,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Interests => interests(state, &p),
             Screen::Emergency => emergency(state, &p),
             Screen::SecurityCenter => security_center(state, &p),
+            Screen::Report => report(state, &p),
             Screen::Main => match state.open_conversation {
                 Some(_) => chat_thread(state, &p),
                 None => main_tabs(state, &p),
@@ -169,6 +170,7 @@ mod chats;
 mod discover;
 mod matches;
 mod profile;
+mod report;
 mod safety;
 mod security;
 mod shell;
@@ -176,6 +178,7 @@ mod shell;
 // Screen entry points and shared helpers, visible across the screens tree.
 use auth::*;
 use chats::*;
+use report::*;
 use safety::*;
 use security::*;
 use shell::*;
