@@ -1,0 +1,684 @@
+use super::apply::*;
+use super::*;
+
+#[test]
+fn onboarding_routing_prefers_birthdate_then_profile_then_interests() {
+    let mut state = State::default();
+    state.session = Some(Session::default());
+    state.onboarding = Onboarding {
+        needs_birthdate: true,
+        ..Onboarding::default()
+    };
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Birthdate);
+
+    state.onboarding = Onboarding {
+        needs_profile: true,
+        ..Onboarding::default()
+    };
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::ProfileSetup);
+
+    state.onboarding = Onboarding {
+        needs_interests: true,
+        ..Onboarding::default()
+    };
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Interests);
+
+    state.onboarding = Onboarding::default();
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Main);
+}
+
+#[test]
+fn error_body_is_extracted_when_present() {
+    let body = json!({ "error": { "code": "conflict", "message": "already done" } });
+    assert_eq!(api_error_message(&body).as_deref(), Some("already done"));
+    assert_eq!(api_error_message(&json!({})), None);
+}
+
+#[test]
+fn skip_is_held_for_undo_and_undo_restores_the_card() {
+    let mut state = State::default();
+    let card = EncounterCard {
+        card_id: Uuid::new_v4(),
+        pair_id: Uuid::new_v4(),
+        shared_interests: vec![],
+        shared_languages: vec![],
+    };
+    let pair = card.pair_id;
+    state.cards = vec![card];
+    state.skip_card(pair);
+    assert!(state.cards.is_empty(), "the card leaves the deck at once");
+    assert!(
+        state.pending_skip.is_some(),
+        "the decision is held, not sent"
+    );
+    state.undo_skip();
+    assert_eq!(state.cards.len(), 1, "undo puts the card back");
+    assert_eq!(state.cards[0].pair_id, pair);
+    assert!(state.pending_skip.is_none());
+}
+
+fn response(body: Value) -> ApiResponse {
+    ApiResponse {
+        status: 200,
+        body,
+        bytes: None,
+        tokens: None,
+    }
+}
+
+fn message_json(message: &Message) -> Value {
+    json!({
+        "id": message.id,
+        "conversation_id": message.conversation_id,
+        "sender_id": message.sender_id,
+        "kind": message.kind,
+        "body": message.body,
+        "created_at": message.created_at,
+        "read_at": message.read_at,
+        "ciphertext": message.ciphertext,
+        "message_type": message.message_type,
+        "sender_device_id": message.sender_device_id,
+        "envelopes": message.envelopes,
+    })
+}
+
+fn peer_message(conversation: Uuid, peer: Uuid, device: Uuid, ciphertext: &str) -> Message {
+    Message {
+        id: Uuid::new_v4(),
+        conversation_id: conversation,
+        sender_id: peer,
+        kind: "text".into(),
+        body: String::new(),
+        created_at: chrono::Utc::now(),
+        read_at: Some(chrono::Utc::now()),
+        ciphertext: Some(ciphertext.to_string()),
+        message_type: Some("normal".into()),
+        sender_device_id: Some(device),
+        envelopes: Vec::new(),
+        attachment_id: None,
+        attachment_url: None,
+    }
+}
+
+#[test]
+fn opening_a_conversation_decrypts_peer_messages_once() {
+    let (me, peer, peer_device, conversation) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+
+    // Bob (the peer) opens a session with Alice (this device) and sends a
+    // pre-key message followed by a normal one.
+    let mut alice = DeviceCrypto::new();
+    let one_time_keys = alice.generate_one_time_keys(1);
+    let alice_identity = alice.identity_key();
+    let mut bob = DeviceCrypto::new();
+    let bob_identity = bob.identity_key();
+    bob.establish_outbound(&alice_identity, &one_time_keys[0].public_key)
+        .expect("bob opens a session with alice");
+    let first = bob
+        .encrypt(&alice_identity, "hello alice")
+        .expect("pre-key");
+    let second = bob.encrypt(&alice_identity, "second").expect("next");
+    // Until Bob hears back, every message is wrapped as a pre-key message.
+    assert!(first.is_pre_key() && second.is_pre_key());
+
+    let mut state = State::default();
+    let mut session = Session::default();
+    session.user.id = me;
+    state.session = Some(session);
+    state.crypto = alice;
+
+    let first_message = peer_message(conversation, peer, peer_device, &first.ciphertext);
+    let second_message = peer_message(conversation, peer, peer_device, &second.ciphertext);
+    let devices = json!({
+        "devices": [{ "device_id": peer_device, "identity_key": bob_identity }],
+    });
+    let action = Action::OpenConversation {
+        id: conversation,
+        peer,
+        claim_bundle: false,
+    };
+    let history = |messages: &[&Message]| {
+        json!({
+            "messages": messages.iter().map(|m| message_json(m)).collect::<Vec<_>>(),
+            "has_more": false,
+        })
+    };
+    apply(
+        &mut state,
+        action.clone(),
+        vec![
+            Ok(response(history(&[&first_message, &second_message]))),
+            Ok(response(devices.clone())),
+        ],
+    );
+    assert_eq!(
+        state.plaintexts.get(&first_message.id).map(String::as_str),
+        Some("hello alice"),
+        "pre-key message establishes the inbound session"
+    );
+    assert_eq!(
+        state.plaintexts.get(&second_message.id).map(String::as_str),
+        Some("second"),
+        "the following message uses that session"
+    );
+
+    // Reopening must not decrypt those again (message keys are single-use)
+    // and the session still advances for new messages.
+    let third = bob.encrypt(&alice_identity, "third").expect("normal");
+    let third_message = peer_message(conversation, peer, peer_device, &third.ciphertext);
+    apply(
+        &mut state,
+        action,
+        vec![
+            Ok(response(history(&[
+                &first_message,
+                &second_message,
+                &third_message,
+            ]))),
+            Ok(response(devices)),
+        ],
+    );
+    assert_eq!(
+        state.plaintexts.get(&third_message.id).map(String::as_str),
+        Some("third")
+    );
+    assert_eq!(state.plaintexts.len(), 3);
+}
+
+#[test]
+fn message_text_uses_known_plaintext_or_a_placeholder() {
+    let (me, peer) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut state = State::default();
+    let mut session = Session::default();
+    session.user.id = me;
+    state.session = Some(session);
+
+    let own = peer_message(Uuid::new_v4(), me, Uuid::new_v4(), "own");
+    let received = peer_message(Uuid::new_v4(), peer, Uuid::new_v4(), "received");
+    let legacy = Message {
+        ciphertext: None,
+        body: "legacy plaintext".into(),
+        ..peer_message(Uuid::new_v4(), peer, Uuid::new_v4(), "")
+    };
+
+    assert_eq!(state.message_text(&own), "Encrypted message you sent");
+    assert_eq!(
+        state.message_text(&received),
+        "Unable to decrypt this message"
+    );
+    assert_eq!(state.message_text(&legacy), "legacy plaintext");
+
+    state.plaintexts.insert(received.id, "decrypted".into());
+    assert_eq!(state.message_text(&received), "decrypted");
+}
+
+#[test]
+fn attachment_payloads_render_as_a_file_label() {
+    let (me, peer) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut state = State::default();
+    let mut session = Session::default();
+    session.user.id = me;
+    state.session = Some(session);
+
+    let message = peer_message(Uuid::new_v4(), peer, Uuid::new_v4(), "payload");
+    let payload = AttachmentPayload {
+        v: 1,
+        attachment_id: Uuid::new_v4(),
+        key: [1u8; 32],
+        nonce: [2u8; 12],
+        mime: "image/png".into(),
+        name: "photo.png".into(),
+    };
+    state
+        .plaintexts
+        .insert(message.id, serde_json::to_string(&payload).unwrap());
+    assert_eq!(state.message_text(&message), "📎 photo.png");
+}
+
+#[test]
+fn safety_number_needs_the_peer_identity() {
+    let (peer, device) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut state = State::default();
+    assert!(state.safety_number_for(peer).is_none());
+    state.peer_devices.insert(peer, vec![device]);
+    assert!(
+        state.safety_number_for(peer).is_none(),
+        "a device id without its identity key is not enough"
+    );
+    state
+        .device_identities
+        .insert(device, "peer-identity".into());
+    let number = state.safety_number_for(peer).expect("number");
+    assert_eq!(number.split(' ').count(), 12);
+}
+
+/// A conversation summary for `peer`, so send helpers can resolve it.
+fn conversation_with(id: Uuid, peer: Uuid) -> ConversationSummary {
+    ConversationSummary {
+        id,
+        match_id: Uuid::new_v4(),
+        peer: PeerSummary {
+            user_id: peer,
+            display_name: "Bob".into(),
+            avatar_url: None,
+        },
+        updated_at: chrono::Utc::now(),
+        last_message: None,
+        unread_count: 0,
+        status: "open".into(),
+    }
+}
+
+fn signed_in() -> State {
+    let mut state = State::default();
+    let mut session = Session::default();
+    session.user.id = Uuid::new_v4();
+    state.session = Some(session);
+    state
+}
+
+#[test]
+fn opening_a_conversation_decrypts_only_the_envelope_for_this_device() {
+    let (peer, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let my_device = Uuid::new_v4();
+    let my_other_device = Uuid::new_v4();
+    let (peer_phone, peer_tablet) = (Uuid::new_v4(), Uuid::new_v4());
+
+    // Alice (this app) publishes two one-time keys; Bob's phone and
+    // tablet each open their own Olm session with her.
+    let mut alice = DeviceCrypto::new();
+    let alice_identity = alice.identity_key();
+    let alice_keys = alice.generate_one_time_keys(2);
+    let mut phone = DeviceCrypto::new();
+    let phone_identity = phone.identity_key();
+    phone
+        .establish_outbound(&alice_identity, &alice_keys[0].public_key)
+        .unwrap();
+    let mut tablet = DeviceCrypto::new();
+    let tablet_identity = tablet.identity_key();
+    tablet
+        .establish_outbound(&alice_identity, &alice_keys[1].public_key)
+        .unwrap();
+    let to_phone = phone.encrypt(&alice_identity, "for my phone").unwrap();
+    let to_tablet = tablet.encrypt(&alice_identity, "for my tablet").unwrap();
+
+    // The message has one envelope per Alice device; only the phone one is
+    // addressed to this device.
+    let mut message = peer_message(conversation, peer, peer_phone, "");
+    message.ciphertext = None;
+    message.message_type = None;
+    message.envelopes = vec![
+        DeviceEnvelope {
+            recipient_device_id: my_device,
+            ciphertext: to_phone.ciphertext,
+            message_type: to_phone.message_type,
+        },
+        DeviceEnvelope {
+            recipient_device_id: my_other_device,
+            ciphertext: to_tablet.ciphertext,
+            message_type: to_tablet.message_type,
+        },
+    ];
+
+    let mut state = signed_in();
+    state.crypto = alice;
+    state.device_id = Some(my_device);
+    let devices = json!({
+        "devices": [
+            { "device_id": peer_phone, "identity_key": phone_identity },
+            { "device_id": peer_tablet, "identity_key": tablet_identity },
+        ],
+    });
+    let history = json!({ "messages": [message_json(&message)], "has_more": false });
+    apply(
+        &mut state,
+        Action::OpenConversation {
+            id: conversation,
+            peer,
+            claim_bundle: false,
+        },
+        vec![Ok(response(history)), Ok(response(devices))],
+    );
+    assert_eq!(
+        state.plaintexts.get(&message.id).map(String::as_str),
+        Some("for my phone")
+    );
+    assert_eq!(
+        state.plaintexts.len(),
+        1,
+        "the other device's copy is ignored"
+    );
+}
+
+#[test]
+fn device_directory_maps_revoked_devices_but_only_active_ones_are_fanned_out() {
+    let (peer, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let (active, revoked) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut state = signed_in();
+    let devices = json!({
+        "devices": [
+            { "device_id": active, "identity_key": "active-key", "revoked_at": null },
+            { "device_id": revoked, "identity_key": "revoked-key",
+              "revoked_at": "2026-01-01T00:00:00Z" },
+        ],
+    });
+    apply(
+        &mut state,
+        Action::OpenConversation {
+            id: conversation,
+            peer,
+            claim_bundle: false,
+        },
+        vec![
+            Ok(response(json!({ "messages": [], "has_more": false }))),
+            Ok(response(devices)),
+        ],
+    );
+    assert_eq!(
+        state.device_identities.get(&revoked).map(String::as_str),
+        Some("revoked-key"),
+        "old messages from a revoked device stay attributable"
+    );
+    assert_eq!(state.peer_devices.get(&peer), Some(&vec![active]));
+}
+
+#[test]
+fn sending_requires_a_session_for_every_active_device_then_fans_out() {
+    let (peer, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let (phone, tablet) = (Uuid::new_v4(), Uuid::new_v4());
+
+    let alice = DeviceCrypto::new();
+    let alice_identity = alice.identity_key();
+    let mut phone_crypto = DeviceCrypto::new();
+    let phone_identity = phone_crypto.identity_key();
+    let mut tablet_crypto = DeviceCrypto::new();
+    let tablet_identity = tablet_crypto.identity_key();
+    let phone_keys = phone_crypto.generate_one_time_keys(1);
+    let tablet_keys = tablet_crypto.generate_one_time_keys(1);
+
+    let mut state = signed_in();
+    state.device_id = Some(Uuid::new_v4());
+    state.conversations = vec![conversation_with(conversation, peer)];
+    state.peer_devices.insert(peer, vec![phone, tablet]);
+    state
+        .device_identities
+        .insert(phone, phone_identity.clone());
+    state
+        .device_identities
+        .insert(tablet, tablet_identity.clone());
+    state.crypto = alice;
+
+    // One session is missing: refuse before any ratchet advances.
+    state
+        .crypto
+        .establish_outbound(&phone_identity, &phone_keys[0].public_key)
+        .unwrap();
+    assert!(state.encrypt_for_conversation(conversation, "hi").is_err());
+
+    state
+        .crypto
+        .establish_outbound(&tablet_identity, &tablet_keys[0].public_key)
+        .unwrap();
+    let envelopes = state.encrypt_for_conversation(conversation, "hi").unwrap();
+    assert_eq!(envelopes.len(), 2);
+    assert_eq!(envelopes[0].recipient_device_id, phone);
+    assert_eq!(envelopes[1].recipient_device_id, tablet);
+    assert_eq!(
+        phone_crypto
+            .decrypt(&alice_identity, &envelopes[0].ciphertext)
+            .unwrap(),
+        "hi"
+    );
+    assert_eq!(
+        tablet_crypto
+            .decrypt(&alice_identity, &envelopes[1].ciphertext)
+            .unwrap(),
+        "hi"
+    );
+
+    // A changed device set pauses sending until the user approves it.
+    state.device_changes.insert(peer, vec![]);
+    assert!(state.has_device_change(peer));
+    assert!(state
+        .encrypt_for_conversation(conversation, "again")
+        .is_err());
+    state.approve_peer_devices(peer);
+    assert!(!state.has_device_change(peer));
+    assert_eq!(
+        state.approved_devices.get(&peer),
+        Some(&vec![phone, tablet])
+    );
+}
+
+#[test]
+fn claiming_bundles_opens_a_session_per_device_and_alerts_on_key_change() {
+    let (peer, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let (phone, tablet) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut phone_crypto = DeviceCrypto::new();
+    let phone_identity = phone_crypto.identity_key();
+    let mut tablet_crypto = DeviceCrypto::new();
+    let tablet_identity = tablet_crypto.identity_key();
+    let phone_keys = phone_crypto.generate_one_time_keys(1);
+    let tablet_keys = tablet_crypto.generate_one_time_keys(1);
+
+    let mut state = signed_in();
+    // The phone was seen before with a different identity key.
+    state
+        .device_identities
+        .insert(phone, "the-old-phone-key".into());
+    let bundles = json!({
+        "devices": [
+            { "device_id": phone, "identity_key": phone_identity,
+              "one_time_key": { "key_id": phone_keys[0].key_id,
+                                "public_key": phone_keys[0].public_key } },
+            { "device_id": tablet, "identity_key": tablet_identity,
+              "one_time_key": { "key_id": tablet_keys[0].key_id,
+                                "public_key": tablet_keys[0].public_key } },
+        ],
+    });
+    let devices = json!({
+        "devices": [
+            { "device_id": phone, "identity_key": phone_identity },
+            { "device_id": tablet, "identity_key": tablet_identity },
+        ],
+    });
+    apply(
+        &mut state,
+        Action::OpenConversation {
+            id: conversation,
+            peer,
+            claim_bundle: true,
+        },
+        vec![
+            Ok(response(json!({ "messages": [], "has_more": false }))),
+            Ok(response(devices)),
+            Ok(response(bundles)),
+        ],
+    );
+    assert!(
+        state
+            .flash
+            .as_deref()
+            .is_some_and(|flash| flash.contains("encryption key changed")),
+        "a changed device identity raises the alert"
+    );
+    assert_eq!(
+        state.device_identities.get(&phone).map(String::as_str),
+        Some(phone_identity.as_str())
+    );
+    assert_eq!(
+        state.peer_devices.get(&peer),
+        Some(&vec![phone, tablet]),
+        "the directory lists both active devices"
+    );
+    assert!(
+        state.has_session_with(peer),
+        "a session was opened with every active device"
+    );
+}
+
+fn stored_identity(user: Option<Uuid>) -> StoredDevice {
+    let pickle_key = [4u8; 32];
+    let crypto = DeviceCrypto::new();
+    StoredDevice {
+        device_id: Uuid::new_v4(),
+        registered: true,
+        transparency: Vec::new(),
+        pickle_key,
+        crypto: crypto.to_pickle(&pickle_key),
+        device_identities: vec![(Uuid::new_v4(), crypto.identity_key())],
+        peer_devices: vec![(Uuid::new_v4(), vec![Uuid::new_v4()])],
+        approved_devices: vec![],
+        user_id: user,
+        verified: vec![crypto.identity_key()],
+        one_time_keys_available: None,
+        plaintexts: vec![],
+    }
+}
+
+#[test]
+fn a_stored_identity_is_adopted_only_for_its_own_account() {
+    let mut state = signed_in();
+    let mine = state.my_id().expect("signed in");
+    let before = state.crypto.identity_key();
+
+    assert!(
+        state
+            .adopt_device(stored_identity(Some(Uuid::new_v4())))
+            .is_err(),
+        "another account's identity is refused"
+    );
+    assert_eq!(
+        state.crypto.identity_key(),
+        before,
+        "the current identity is not overwritten"
+    );
+    assert!(state.device_id.is_none());
+    assert!(state.device_identities.is_empty());
+
+    let own = stored_identity(Some(mine));
+    let device_id = own.device_id;
+    state.adopt_device(own).expect("own identity");
+    assert_eq!(state.device_id, Some(device_id));
+    assert!(state.keys_loaded);
+    assert_eq!(state.persisted_user, Some(mine));
+    assert_eq!(state.peer_devices.len(), 1);
+}
+
+fn match_with(id: Uuid, peer: Uuid) -> MatchSummary {
+    MatchSummary {
+        id,
+        matched_at: chrono::Utc::now(),
+        status: "active".into(),
+        peer: RevealedProfile {
+            user_id: peer,
+            display_name: "Bob".into(),
+            bio: String::new(),
+            avatar_url: None,
+            interests: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn an_empty_peer_device_directory_is_not_encryption_ready() {
+    let peer = Uuid::new_v4();
+    let mut state = signed_in();
+    state.peer_devices.insert(peer, Vec::new());
+
+    assert!(
+        !state.has_session_with(peer),
+        "an empty device set cannot be reported as an established secure session"
+    );
+    assert!(!state.has_session_with(Uuid::new_v4()));
+}
+
+#[test]
+fn saving_the_age_range_stores_it_and_closes_the_editor() {
+    let mut state = signed_in();
+    state.editing_age = true;
+    apply(
+        &mut state,
+        Action::UpdateAgeRange,
+        vec![Ok(response(json!({
+            "user_id": Uuid::new_v4(),
+            "looking_for": [],
+            "age_min": 25,
+            "age_max": 33,
+            "discoverable": true,
+            "languages": [],
+            "updated_at": chrono::Utc::now(),
+        })))],
+    );
+    assert!(!state.editing_age, "the editor closes after saving");
+    let prefs = state
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.preferences.as_ref())
+        .expect("preferences stored");
+    assert_eq!(prefs.age_min, Some(25));
+    assert_eq!(prefs.age_max, Some(33));
+}
+
+#[test]
+fn successful_unmatch_removes_the_peer_and_closes_the_open_thread() {
+    let (peer, conversation, match_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut state = signed_in();
+    state.matches = vec![match_with(match_id, peer)];
+    state.conversations = vec![conversation_with(conversation, peer)];
+    state.open_conversation = Some(conversation);
+    state.messages = vec![peer_message(
+        conversation,
+        peer,
+        Uuid::new_v4(),
+        "ciphertext",
+    )];
+
+    apply(
+        &mut state,
+        Action::Unmatch {
+            match_id,
+            peer_id: peer,
+        },
+        vec![Ok(response(json!({ "ok": true })))],
+    );
+
+    assert!(state.matches.is_empty());
+    assert!(state.conversations.is_empty());
+    assert!(state.open_conversation.is_none());
+    assert!(state.messages.is_empty());
+}
+
+#[test]
+fn successful_block_removes_the_peer_and_closes_the_open_thread() {
+    let (peer, conversation, match_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut state = signed_in();
+    state.matches = vec![match_with(match_id, peer)];
+    state.conversations = vec![conversation_with(conversation, peer)];
+    state.open_conversation = Some(conversation);
+    state.messages = vec![peer_message(
+        conversation,
+        peer,
+        Uuid::new_v4(),
+        "ciphertext",
+    )];
+
+    apply(
+        &mut state,
+        Action::BlockUser { peer_id: peer },
+        vec![Ok(response(json!({ "ok": true })))],
+    );
+
+    assert!(state.matches.is_empty());
+    assert!(state.conversations.is_empty());
+    assert!(state.open_conversation.is_none());
+    assert!(state.messages.is_empty());
+}

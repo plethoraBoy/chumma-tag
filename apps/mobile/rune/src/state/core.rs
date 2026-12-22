@@ -1,0 +1,203 @@
+use super::*;
+
+pub struct State {
+    pub base_url: TextEdit,
+    pub screen: Screen,
+    pub tab: Tab,
+    pub session: Option<Session>,
+    pub onboarding: Onboarding,
+    pub latest: Latest<(Action, Vec<Result<ApiResponse, String>>)>,
+    /// Device registration runs in its own slot so it never competes with a
+    /// screen's request for the single `latest` slot.
+    pub registration: Latest<Vec<Result<ApiResponse, String>>>,
+    /// Platform credential store and the slot that runs its blocking I/O.
+    pub credentials: Credentials,
+    pub persistence: Latest<PersistResult>,
+    /// Attachment downloads (blocking media fetches) run in their own slot.
+    pub media: Latest<MediaBatch>,
+    pub image_waker: Option<Waker>,
+    pub image_cache: Option<ImageCache>,
+    /// Message id -> decoded attachment image, ready to draw.
+    pub attachment_images: HashMap<Uuid, Image>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub flash: Option<String>,
+    /// Light/dark override picked in Profile; `None` follows the system.
+    pub dark_override: Option<bool>,
+    /// True when this device is waiting for another device's approval.
+    pub device_pending: bool,
+    /// All devices of the signed-in account (including pending ones).
+    pub my_devices: Vec<DeviceView>,
+    /// Whether the account has an approval PIN set.
+    pub pin_set: bool,
+    /// Field for setting or changing the approval PIN.
+    pub pin_new: TextEdit,
+    /// Field for approving this pending device with the PIN.
+    pub pin_approve: TextEdit,
+
+    // End-to-end encryption (device-local state; private keys never leave).
+    pub crypto: DeviceCrypto,
+    pub device_id: Option<Uuid>,
+    pub device_registered: bool,
+    /// Last count of unclaimed one-time keys the server reported.
+    pub one_time_keys_available: Option<i64>,
+    /// Whether keys were already topped up in this launch.
+    pub keys_replenished: bool,
+    /// Key the device state is pickled with before it is stored.
+    pub pickle_key: Option<[u8; 32]>,
+    /// True once the stored identity has been read (or found absent).
+    pub keys_loaded: bool,
+    /// Account the stored identity belongs to, to detect a different sign-in.
+    pub persisted_user: Option<Uuid>,
+    /// Message id -> plaintext we already know (decrypted once, or sent by us).
+    /// Olm message keys are single-use, so a message is never decrypted twice.
+    pub plaintexts: HashMap<Uuid, String>,
+    /// Device id -> public identity key, for every peer device we learned of
+    /// (including revoked ones, so old messages stay attributable).
+    pub device_identities: HashMap<Uuid, String>,
+    /// Peer user id -> the device ids currently active for them.
+    pub peer_devices: HashMap<Uuid, Vec<Uuid>>,
+    /// Peer user id -> the device ids the user already approved.
+    pub approved_devices: HashMap<Uuid, Vec<Uuid>>,
+    /// Peers whose active device set changed since approval: sending is
+    /// paused until the user reviews the new devices.
+    pub device_changes: HashMap<Uuid, Vec<Uuid>>,
+    /// Identity keys the user marked as verified out of band.
+    pub verified: HashSet<String>,
+    /// Peer user id -> last verified transparency checkpoint (seq, head).
+    pub transparency: Vec<(Uuid, i64, String)>,
+    /// Whether the safety-number panel is open in the conversation.
+    pub show_safety: bool,
+    /// Passphrase for exporting or restoring the encrypted identity backup.
+    pub backup_passphrase: TextEdit,
+
+    // Local app lock (prototype: passcode lock).
+    pub passcode: Option<String>,
+    pub passcode_input: TextEdit,
+    pub passcode_confirm: TextEdit,
+    pub setting_passcode: bool,
+    pub locked: bool,
+    pub lock_error: Option<String>,
+
+    // Chat UX (prototype: options, plan, safety check-in).
+    pub show_chat_options: bool,
+    pub plan_time: TextEdit,
+    pub plan_place: TextEdit,
+    pub composing_plan: bool,
+    /// Active safety check-ins by conversation id (label like "10:30 pm").
+    pub checkins: HashMap<Uuid, String>,
+
+    // Sign-in / onboarding forms.
+    pub phone: TextEdit,
+    pub otp: TextEdit,
+    pub birthdate: TextEdit,
+    pub display_name: TextEdit,
+    pub bio: TextEdit,
+    pub age_min: TextEdit,
+    pub age_max: TextEdit,
+    /// Whether the age-range editor is open on Discover.
+    pub editing_age: bool,
+
+    // Data.
+    pub interests_catalog: Vec<Interest>,
+    pub selected_interests: Vec<String>,
+    pub discovering: bool,
+    pub cards: Vec<EncounterCard>,
+    /// The last skipped card while it is still undoable.
+    pub pending_skip: Option<PendingSkip>,
+    /// Horizontal offset of the encounter card while it is dragged (points).
+    pub swipe_x: f32,
+    pub matches: Vec<MatchSummary>,
+    pub conversations: Vec<ConversationSummary>,
+    pub open_conversation: Option<Uuid>,
+    pub messages: Vec<Message>,
+    pub message: TextEdit,
+    pub profile: Option<MyProfileResponse>,
+    pub safety: Option<SafetySettings>,
+    pub notification_prefs: Option<NotificationPreferences>,
+    pub blocked: Vec<BlockedUser>,
+    pub restrictions: Vec<RestrictionView>,
+    pub confirm_delete: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            base_url: TextEdit::new(DEFAULT_API_BASE),
+            screen: Screen::Phone,
+            tab: Tab::Discover,
+            session: None,
+            onboarding: Onboarding::default(),
+            latest: Latest::default(),
+            registration: Latest::default(),
+            credentials: default_credentials(),
+            persistence: Latest::default(),
+            media: Latest::default(),
+            image_waker: None,
+            image_cache: None,
+            attachment_images: HashMap::new(),
+            busy: false,
+            error: None,
+            flash: None,
+            dark_override: None,
+            device_pending: false,
+            my_devices: Vec::new(),
+            pin_set: false,
+            pin_new: TextEdit::new(""),
+            pin_approve: TextEdit::new(""),
+            crypto: DeviceCrypto::new(),
+            device_id: None,
+            device_registered: false,
+            one_time_keys_available: None,
+            keys_replenished: false,
+            pickle_key: None,
+            keys_loaded: false,
+            persisted_user: None,
+            plaintexts: HashMap::new(),
+            device_identities: HashMap::new(),
+            peer_devices: HashMap::new(),
+            approved_devices: HashMap::new(),
+            device_changes: HashMap::new(),
+            verified: HashSet::new(),
+            transparency: Vec::new(),
+            show_safety: false,
+            backup_passphrase: TextEdit::new(""),
+            passcode: None,
+            passcode_input: TextEdit::new(""),
+            passcode_confirm: TextEdit::new(""),
+            setting_passcode: false,
+            locked: false,
+            lock_error: None,
+            show_chat_options: false,
+            plan_time: TextEdit::new(""),
+            plan_place: TextEdit::new(""),
+            composing_plan: false,
+            checkins: HashMap::new(),
+            phone: TextEdit::new(""),
+            otp: TextEdit::new(""),
+            birthdate: TextEdit::new(""),
+            display_name: TextEdit::new(""),
+            bio: TextEdit::new(""),
+            age_min: TextEdit::new("18"),
+            age_max: TextEdit::new("99"),
+            editing_age: false,
+            interests_catalog: Vec::new(),
+            selected_interests: Vec::new(),
+            discovering: false,
+            cards: Vec::new(),
+            pending_skip: None,
+            swipe_x: 0.0,
+            matches: Vec::new(),
+            conversations: Vec::new(),
+            open_conversation: None,
+            messages: Vec::new(),
+            message: TextEdit::new(""),
+            profile: None,
+            safety: None,
+            notification_prefs: None,
+            blocked: Vec::new(),
+            restrictions: Vec::new(),
+            confirm_delete: false,
+        }
+    }
+}
