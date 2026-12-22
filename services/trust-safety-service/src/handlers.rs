@@ -212,12 +212,38 @@ pub async fn report(
     if body.target_user_id == user.user_id {
         return Err(ApiError::unprocessable("you can't report yourself"));
     }
+    let target: Option<String> =
+        sqlx::query_scalar("SELECT status FROM identity.users WHERE id = $1")
+            .bind(body.target_user_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    match target.as_deref() {
+        None | Some("deleted") => return Err(ApiError::not_found("user not found")),
+        _ => {}
+    }
     if let Some(details) = &body.details {
         if details.chars().count() > 2000 {
             return Err(ApiError::unprocessable(
                 "details are too long (2000 characters max)",
             ));
         }
+    }
+    // Duplicate suppression: one open report per reporter/target/category in a
+    // day; the same submission returns the existing report instead of spamming.
+    let existing: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, status FROM trust_safety.reports
+         WHERE reporter_id = $1 AND target_user_id = $2 AND category = $3
+           AND status IN ('open','in_review','escalated')
+           AND created_at > now() - interval '24 hours'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user.user_id)
+    .bind(body.target_user_id)
+    .bind(body.category.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((report_id, status)) = existing {
+        return Ok(Json(ReportAcknowledged { report_id, status }));
     }
     let id = Uuid::now_v7();
     let severity = body.category.severity();
