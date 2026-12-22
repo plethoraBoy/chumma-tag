@@ -35,7 +35,27 @@ async fn setup() -> Option<Setup> {
     Some(Setup { db, state })
 }
 
-async fn open(state: &AppState, match_id: Uuid, a: Uuid, b: Uuid) -> Uuid {
+/// Insert a match row the way the matching service would own it, so the
+/// chat service's match validation has a real source of truth to read.
+async fn create_match(state: &AppState, a: Uuid, b: Uuid, status: &str) -> Uuid {
+    let match_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO matching.matches (id, pair_id, user_a, user_b, status)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(match_id)
+    .bind(Uuid::now_v7())
+    .bind(a.min(b))
+    .bind(a.max(b))
+    .bind(status)
+    .execute(&state.pool)
+    .await
+    .expect("match row");
+    match_id
+}
+
+async fn open(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
+    let match_id = create_match(state, a, b, "active").await;
     let (a, b) = (a.min(b), a.max(b));
     internal_create_conversation(
         axum::extract::State(state.clone()),
@@ -53,13 +73,36 @@ async fn open(state: &AppState, match_id: Uuid, a: Uuid, b: Uuid) -> Uuid {
         .expect("conversation id")
 }
 
+async fn try_open(
+    state: &AppState,
+    match_id: Uuid,
+    a: Uuid,
+    b: Uuid,
+) -> Result<Uuid, chummatag_common::ApiError> {
+    internal_create_conversation(
+        axum::extract::State(state.clone()),
+        axum::Json(InternalCreateConversationRequest {
+            match_id,
+            user_a: a,
+            user_b: b,
+        }),
+    )
+    .await
+    .map(|body| {
+        body.0["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .expect("conversation id")
+    })
+}
+
 #[tokio::test]
 async fn a_foreign_participant_cannot_be_added() {
     let Some(Setup { db, state }) = setup().await else {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let conversation = open(&state, Uuid::now_v7(), a, b).await;
+    let conversation = open(&state, a, b).await;
 
     let outsider = Uuid::new_v4();
     let result = sqlx::query(
@@ -89,7 +132,7 @@ async fn a_participant_cannot_be_removed() {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let conversation = open(&state, Uuid::now_v7(), a, b).await;
+    let conversation = open(&state, a, b).await;
 
     let result = sqlx::query(
         "DELETE FROM messaging.conversation_participants
@@ -136,7 +179,7 @@ async fn owners_are_immutable() {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let conversation = open(&state, Uuid::now_v7(), a, b).await;
+    let conversation = open(&state, a, b).await;
 
     let result = sqlx::query("UPDATE messaging.conversations SET user_a = $2 WHERE id = $1")
         .bind(conversation)
@@ -153,9 +196,9 @@ async fn at_most_one_active_conversation_per_pair() {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let first = open(&state, Uuid::now_v7(), a, b).await;
+    let first = open(&state, a, b).await;
     // A different match for the same pair resolves to the same conversation.
-    let second = open(&state, Uuid::now_v7(), a, b).await;
+    let second = open(&state, a, b).await;
     assert_eq!(first, second);
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM messaging.conversations WHERE status = 'active'
@@ -177,10 +220,9 @@ async fn concurrent_creation_yields_exactly_one_conversation() {
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let (s1, s2) = (state.clone(), state.clone());
-    let (m1, m2) = (Uuid::now_v7(), Uuid::now_v7());
     let (r1, r2) = tokio::join!(
-        tokio::spawn(async move { open(&s1, m1, a, b).await }),
-        tokio::spawn(async move { open(&s2, m2, a, b).await })
+        tokio::spawn(async move { open(&s1, a, b).await }),
+        tokio::spawn(async move { open(&s2, a, b).await })
     );
     let (id1, id2) = (r1.unwrap(), r2.unwrap());
     assert_eq!(
@@ -205,7 +247,7 @@ async fn a_message_sender_must_be_an_owner() {
         return;
     };
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let conversation = open(&state, Uuid::now_v7(), a, b).await;
+    let conversation = open(&state, a, b).await;
     let outsider = Uuid::new_v4();
     let result = sqlx::query(
         "INSERT INTO messaging.messages (id, conversation_id, sender_id, kind, body)
@@ -217,5 +259,51 @@ async fn a_message_sender_must_be_an_owner() {
     .execute(&state.pool)
     .await;
     assert!(result.is_err(), "only the two owners can write messages");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_requires_an_existing_match() {
+    let Some(Setup { db, state }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let result = try_open(&state, Uuid::now_v7(), a, b).await;
+    assert!(result.is_err(), "no match means no conversation");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messaging.conversations")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_rejects_an_unmatched_match() {
+    let Some(Setup { db, state }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let match_id = create_match(&state, a, b, "unmatched").await;
+    let result = try_open(&state, match_id, a, b).await;
+    assert!(
+        result.is_err(),
+        "an unmatched match cannot open a conversation"
+    );
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_rejects_a_match_for_another_pair() {
+    let Some(Setup { db, state }) = setup().await else {
+        return;
+    };
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let match_id = create_match(&state, a, b, "active").await;
+    let result = try_open(&state, match_id, a, c).await;
+    assert!(
+        result.is_err(),
+        "a match only authorizes its own two participants"
+    );
     db.drop().await.unwrap();
 }
