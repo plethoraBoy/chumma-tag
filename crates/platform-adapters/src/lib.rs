@@ -8,15 +8,16 @@ use uuid::Uuid;
 
 use chummatag_common::ApiError;
 use chummatag_contracts::{
-    InternalCreateConversationRequest, InternalNotifyRequest, InternalPairView, InternalProfileView,
+    InternalConversationMembers, InternalCreateConversationRequest, InternalNotifyRequest,
+    InternalPairView, InternalProfileView,
 };
 
 pub mod http;
 pub mod sms;
 
 pub use http::{
-    HttpChatOpener, HttpDiscoveryLookup, HttpMatchCloser, HttpNotifier, HttpProfileLookup,
-    HttpSocialEvents,
+    HttpChatOpener, HttpConversationLookup, HttpDiscoveryLookup, HttpMatchCloser, HttpNotifier,
+    HttpProfileLookup, HttpSocialEvents,
 };
 pub use sms::{LogSms, SmsSender, TwilioSms};
 
@@ -53,6 +54,14 @@ pub trait ChatOpener: Send + Sync {
 
     /// Close the conversation belonging to a match (unmatch / block).
     async fn close_conversation(&self, match_id: Uuid) -> Result<(), ApiError>;
+}
+
+/// Read a conversation's participants through the chat service's internal
+/// API, so a service can validate a client-supplied conversation id.
+#[async_trait]
+pub trait ConversationLookup: Send + Sync {
+    async fn members(&self, conversation_id: Uuid)
+        -> Result<InternalConversationMembers, ApiError>;
 }
 
 /// Report a social event (tag sent, match made) for quests and badges.

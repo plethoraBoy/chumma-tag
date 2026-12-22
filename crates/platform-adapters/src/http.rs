@@ -7,10 +7,14 @@ use uuid::Uuid;
 
 use chummatag_common::ApiError;
 use chummatag_contracts::{
-    InternalCreateConversationRequest, InternalNotifyRequest, InternalPairView, InternalProfileView,
+    InternalConversationMembers, InternalCreateConversationRequest, InternalNotifyRequest,
+    InternalPairView, InternalProfileView,
 };
 
-use crate::{ChatOpener, DiscoveryLookup, MatchCloser, Notifier, ProfileLookup, SocialEvents};
+use crate::{
+    ChatOpener, ConversationLookup, DiscoveryLookup, MatchCloser, Notifier, ProfileLookup,
+    SocialEvents,
+};
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -364,5 +368,53 @@ impl MatchCloser for HttpMatchCloser {
                 resp.status()
             )))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chat conversations
+// ---------------------------------------------------------------------------
+
+pub struct HttpConversationLookup {
+    client: reqwest::Client,
+    base_url: String,
+    internal_token: String,
+}
+
+impl HttpConversationLookup {
+    pub fn new(base_url: impl Into<String>, internal_token: impl Into<String>) -> Self {
+        Self {
+            client: client(),
+            base_url: base_url.into(),
+            internal_token: internal_token.into(),
+        }
+    }
+
+    pub fn from_env(internal_token: &str) -> Option<Self> {
+        std::env::var("CHAT_SERVICE_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|url| Self::new(url, internal_token))
+    }
+}
+
+#[async_trait]
+impl ConversationLookup for HttpConversationLookup {
+    async fn members(
+        &self,
+        conversation_id: Uuid,
+    ) -> Result<InternalConversationMembers, ApiError> {
+        let url = format!(
+            "{}/internal/conversations/{conversation_id}/members",
+            self.base_url.trim_end_matches('/')
+        );
+        let resp = self
+            .client
+            .get(url)
+            .header("x-internal-token", &self.internal_token)
+            .send()
+            .await
+            .map_err(|e| ApiError::unavailable(format!("chat service unreachable: {e}")))?;
+        expect_json(resp, "conversation members").await
     }
 }

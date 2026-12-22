@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use chummatag_authentication::TokenService;
 use chummatag_config::Settings;
-use chummatag_platform_adapters::{HttpMatchCloser, MatchCloser};
+use chummatag_platform_adapters::{
+    ConversationLookup, HttpConversationLookup, HttpMatchCloser, MatchCloser,
+};
 use chummatag_trust_safety::{router, AppState};
 
 #[tokio::main]
@@ -20,11 +22,15 @@ async fn main() -> anyhow::Result<()> {
     let matches: Option<Arc<dyn MatchCloser>> =
         HttpMatchCloser::from_env(&settings.internal_service_token)
             .map(|c| Arc::new(c) as Arc<dyn MatchCloser>);
+    let conversations: Option<Arc<dyn ConversationLookup>> =
+        HttpConversationLookup::from_env(&settings.internal_service_token)
+            .map(|c| Arc::new(c) as Arc<dyn ConversationLookup>);
     let state = AppState {
         pool: pool.clone(),
         settings: Arc::new(settings),
         tokens,
         matches,
+        conversations,
     };
     let app = router(state).merge(chummatag_observability::health_router(pool));
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

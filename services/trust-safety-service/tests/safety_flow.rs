@@ -9,11 +9,11 @@ use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_common::ApiError;
 use chummatag_contracts::{
     AddTrustedContactRequest, AppealRequest, BlockRequest, CreateRestrictionAdminRequest,
-    ReportCategory, ReportRequest, ResolveAppealAdminRequest, ResolveCheckInRequest,
-    ResolveReportAdminRequest, RestrictionRequest, StartCheckInRequest,
+    InternalConversationMembers, ReportCategory, ReportRequest, ResolveAppealAdminRequest,
+    ResolveCheckInRequest, ResolveReportAdminRequest, RestrictionRequest, StartCheckInRequest,
     UpdateSafetySettingsRequest,
 };
-use chummatag_platform_adapters::MatchCloser;
+use chummatag_platform_adapters::{ConversationLookup, MatchCloser};
 use chummatag_test_utils::TestDb;
 use chummatag_trust_safety::handlers::{
     add_trusted_contact, appeal, block, get_settings, internal_block_check,
@@ -37,6 +37,27 @@ impl MatchCloser for CountingCloser {
     }
 }
 
+/// Stand-in for the chat service's membership lookup.
+struct MapConversations {
+    members: std::collections::HashMap<Uuid, Vec<Uuid>>,
+}
+
+#[async_trait]
+impl ConversationLookup for MapConversations {
+    async fn members(
+        &self,
+        conversation_id: Uuid,
+    ) -> Result<InternalConversationMembers, ApiError> {
+        match self.members.get(&conversation_id) {
+            Some(user_ids) => Ok(InternalConversationMembers {
+                conversation_id,
+                user_ids: user_ids.clone(),
+            }),
+            None => Err(ApiError::not_found("conversation")),
+        }
+    }
+}
+
 async fn setup() -> Option<(TestDb, AppState, Arc<CountingCloser>)> {
     if !chummatag_test_utils::db_available().await {
         return None;
@@ -52,6 +73,7 @@ async fn setup() -> Option<(TestDb, AppState, Arc<CountingCloser>)> {
         settings: Arc::new(settings),
         tokens,
         matches: Some(closer.clone()),
+        conversations: None,
     };
     Some((db, state, closer))
 }
@@ -646,6 +668,69 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
     .await
     .unwrap_err();
     assert!(matches!(twice, ApiError::NotFound(_)));
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_report_conversation_must_include_the_reporter_and_target() {
+    let Some((db, state, _)) = setup().await else {
+        return;
+    };
+    let (a, b, c) = (
+        new_user(&state.pool).await,
+        new_user(&state.pool).await,
+        new_user(&state.pool).await,
+    );
+    let conversation = Uuid::new_v4();
+    let state = AppState {
+        conversations: Some(Arc::new(MapConversations {
+            members: std::collections::HashMap::from([(conversation, vec![a, b])]),
+        })),
+        ..state
+    };
+    let report_in = |reporter: Uuid, target: Uuid| {
+        let state = state.clone();
+        async move {
+            report(
+                axum::extract::State(state),
+                auth(reporter),
+                axum::Json(ReportRequest {
+                    target_user_id: target,
+                    category: ReportCategory::Harassment,
+                    details: None,
+                    conversation_id: Some(conversation),
+                }),
+            )
+            .await
+        }
+    };
+
+    // Both people are in the conversation: accepted.
+    assert!(report_in(a, b).await.is_ok());
+
+    // A stranger cannot attach someone else's conversation to a report.
+    let denied = report_in(c, b).await.unwrap_err();
+    assert!(matches!(denied, ApiError::Forbidden(_)));
+
+    // The reported person must be in the conversation too.
+    let mismatched = report_in(a, c).await.unwrap_err();
+    assert!(matches!(mismatched, ApiError::Unprocessable(_)));
+
+    // An unknown conversation id is refused, not stored.
+    let unknown = report(
+        axum::extract::State(state.clone()),
+        auth(a),
+        axum::Json(ReportRequest {
+            target_user_id: b,
+            category: ReportCategory::Spam,
+            details: None,
+            conversation_id: Some(Uuid::new_v4()),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(unknown, ApiError::NotFound(_)));
 
     db.drop().await.unwrap();
 }

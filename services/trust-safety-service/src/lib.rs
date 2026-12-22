@@ -14,7 +14,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use chummatag_authentication::{require_auth, require_internal, TokenService};
 use chummatag_config::Settings;
-use chummatag_platform_adapters::MatchCloser;
+use chummatag_platform_adapters::{ConversationLookup, MatchCloser};
 use sqlx::postgres::PgPool;
 
 #[derive(Clone)]
@@ -23,6 +23,8 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub tokens: TokenService,
     pub matches: Option<Arc<dyn MatchCloser>>,
+    /// Validates conversation ids attached to reports.
+    pub conversations: Option<Arc<dyn ConversationLookup>>,
 }
 
 pub fn router(state: AppState) -> Router {

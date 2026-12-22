@@ -6,8 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_chat::handlers::{
-    download_attachment, internal_create_conversation, internal_purge, mark_read_core,
-    send_message_core, upload_attachment, AttachmentBody,
+    download_attachment, internal_conversation_members, internal_create_conversation,
+    internal_purge, mark_read_core, send_message_core, upload_attachment, AttachmentBody,
 };
 use chummatag_chat::{spawn_pg_listener, AppState, ChatEnvelope};
 use chummatag_common::ApiError;
@@ -414,5 +414,38 @@ async fn attachment_download_requires_conversation_membership() {
             .join(file),
     )
     .await;
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn internal_members_lists_participants_and_404s_unknown_conversations() {
+    let Some(Setup { db, state, .. }) = setup().await else {
+        return;
+    };
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let conversation = open_conversation(&state, a, b).await;
+
+    let members = internal_conversation_members(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(conversation),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(members.conversation_id, conversation);
+    let mut ids = members.user_ids;
+    ids.sort();
+    let mut expected = vec![a, b];
+    expected.sort();
+    assert_eq!(ids, expected, "both participants are listed");
+
+    let missing = internal_conversation_members(
+        axum::extract::State(state.clone()),
+        axum::extract::Path(Uuid::new_v4()),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(missing, ApiError::NotFound(_)));
+
     db.drop().await.unwrap();
 }
