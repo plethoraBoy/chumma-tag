@@ -170,6 +170,20 @@ pub enum Action {
     ApproveWithPin {
         device_id: Uuid,
     },
+    /// Start a safety check-in for a chat.
+    StartCheckIn {
+        conversation_id: Uuid,
+    },
+    /// Close a check-in as safe or cancelled.
+    ResolveCheckIn {
+        id: Uuid,
+    },
+    /// Add a trusted contact from the Security Centre fields.
+    AddTrustedContact,
+    /// Remove one trusted contact.
+    RemoveTrustedContact {
+        id: Uuid,
+    },
     Logout,
     DeleteAccount,
 }

@@ -311,3 +311,65 @@ pub struct LawEnforcementRequestView {
     pub received_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+// ---------------------------------------------------------------------------
+// Trusted contacts and safety check-ins
+// ---------------------------------------------------------------------------
+
+/// A trusted contact is a person outside ChummaTag the user nominates to be
+/// alerted when a safety check-in is missed. Only the owner ever sees these
+/// details; alert delivery is a separate notifications step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedContact {
+    pub id: Uuid,
+    pub name: String,
+    pub phone: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedContactsResponse {
+    pub contacts: Vec<TrustedContact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddTrustedContactRequest {
+    pub name: String,
+    pub phone: String,
+}
+
+/// A safety check-in: the user is expected to confirm they are safe by
+/// `expected_by`. The server owns the deadline and derives "overdue" from its
+/// own clock, never the client's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafetyCheckIn {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    #[serde(default)]
+    pub note: Option<String>,
+    pub expected_by: DateTime<Utc>,
+    /// "active" | "overdue" | "safe" | "cancelled"
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafetyCheckInsResponse {
+    pub check_ins: Vec<SafetyCheckIn>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartCheckInRequest {
+    pub conversation_id: Uuid,
+    /// Minutes until the check-in is due (5..=1440).
+    pub duration_minutes: i32,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// "safe" or "cancelled".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveCheckInRequest {
+    pub status: String,
+}

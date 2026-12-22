@@ -25,22 +25,57 @@ impl State {
         self.send_current_message(conversation_id);
     }
 
-    pub fn set_checkin(&mut self, conversation_id: Uuid) {
-        // Simple local check-in: 30 minutes from now label (static for now).
-        self.checkins.insert(conversation_id, "30 minutes".into());
+    pub fn start_checkin(&mut self, conversation_id: Uuid) {
         self.show_chat_options = false;
-        let trust = self
-            .safety
-            .as_ref()
-            .map(|s| s.require_mutual_interests)
-            .unwrap_or(false);
-        let _ = trust; // trust setting is unrelated; keep message clear.
-        self.flash = Some("Safety check-in set. Confirm you're safe when you're done.".into());
+        self.request(
+            Action::StartCheckIn { conversation_id },
+            vec![PendingCall::post(
+                "/v1/safety/checkins",
+                json!({ "conversation_id": conversation_id, "duration_minutes": 30 }),
+            )],
+        );
     }
 
-    pub fn clear_checkin(&mut self, conversation_id: Uuid) {
-        self.checkins.remove(&conversation_id);
-        self.flash = Some("Check-in cleared. You're marked safe.".into());
+    pub fn resolve_checkin(&mut self, id: Uuid, safe: bool) {
+        self.request(
+            Action::ResolveCheckIn { id },
+            vec![PendingCall::post(
+                format!("/v1/safety/checkins/{id}/resolve"),
+                json!({ "status": if safe { "safe" } else { "cancelled" } }),
+            )],
+        );
+    }
+
+    pub fn add_trusted_contact(&mut self) {
+        let name = self.trusted_name.text.trim().to_string();
+        let phone = self.trusted_phone.text.trim().to_string();
+        if name.is_empty() || phone.is_empty() {
+            self.flash = Some("Enter a name and phone number for your trusted contact.".into());
+            return;
+        }
+        self.request(
+            Action::AddTrustedContact,
+            vec![PendingCall::post(
+                "/v1/safety/trusted-contacts",
+                json!({ "name": name, "phone": phone }),
+            )],
+        );
+    }
+
+    pub fn remove_trusted_contact(&mut self, id: Uuid) {
+        self.request(
+            Action::RemoveTrustedContact { id },
+            vec![PendingCall::delete(format!(
+                "/v1/safety/trusted-contacts/{id}"
+            ))],
+        );
+    }
+
+    /// The running check-in for a chat, if any.
+    pub fn checkin_for(&self, conversation_id: Uuid) -> Option<&SafetyCheckIn> {
+        self.check_ins
+            .iter()
+            .find(|checkin| checkin.conversation_id == conversation_id)
     }
 
     /// Send the current message text (used by normal send and plan).

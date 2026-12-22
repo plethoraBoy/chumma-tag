@@ -410,6 +410,13 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
             if crypto_changed {
                 state.save_device();
             }
+            // The trailing call refreshes the running check-ins (tests may omit it).
+            if let Some(list) = responses
+                .last()
+                .and_then(|response| parse::<SafetyCheckInsResponse>(&response.body))
+            {
+                state.check_ins = list.check_ins;
+            }
             state.queue_attachment_downloads();
             let last_unread = state
                 .messages
@@ -520,6 +527,19 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
                 .and_then(|r| parse::<DeviceListResponse>(&r.body))
                 .map(|r| r.approval_pin_set)
                 .unwrap_or(false);
+            // The last two calls are trusted contacts and running check-ins.
+            if responses.len() >= 2 {
+                if let Some(list) =
+                    parse::<TrustedContactsResponse>(&responses[responses.len() - 2].body)
+                {
+                    state.trusted_contacts = list.contacts;
+                }
+                if let Some(list) =
+                    parse::<SafetyCheckInsResponse>(&responses[responses.len() - 1].body)
+                {
+                    state.check_ins = list.check_ins;
+                }
+            }
         }
         Action::ApproveDevice { .. } => {
             state.my_devices = responses
@@ -557,6 +577,32 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
         Action::Unblock { user_id } => {
             state.blocked.retain(|blocked| blocked.user_id != user_id);
             state.flash = Some("Unblocked.".into());
+        }
+        Action::StartCheckIn { conversation_id } => {
+            if let Some(checkin) = parse::<SafetyCheckIn>(&first.body) {
+                state
+                    .check_ins
+                    .retain(|running| running.conversation_id != conversation_id);
+                state.check_ins.push(checkin);
+                state.flash =
+                    Some("Safety check-in started. Confirm you're safe when you're done.".into());
+            }
+        }
+        Action::ResolveCheckIn { id } => {
+            state.check_ins.retain(|checkin| checkin.id != id);
+            state.flash = Some("Safety check-in closed.".into());
+        }
+        Action::AddTrustedContact => {
+            if let Some(list) = parse::<TrustedContactsResponse>(&first.body) {
+                state.trusted_contacts = list.contacts;
+                state.trusted_name = TextEdit::new("");
+                state.trusted_phone = TextEdit::new("");
+                state.flash = Some("Trusted contact saved.".into());
+            }
+        }
+        Action::RemoveTrustedContact { id } => {
+            state.trusted_contacts.retain(|contact| contact.id != id);
+            state.flash = Some("Trusted contact removed.".into());
         }
         Action::Logout => {
             state.sign_out_locally();

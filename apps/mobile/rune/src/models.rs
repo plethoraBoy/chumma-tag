@@ -338,6 +338,36 @@ pub struct SafetySettings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct TrustedContact {
+    pub id: Uuid,
+    pub name: String,
+    pub phone: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TrustedContactsResponse {
+    pub contacts: Vec<TrustedContact>,
+}
+
+/// A running safety check-in, with the deadline the server computed.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SafetyCheckIn {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub note: Option<String>,
+    pub expected_by: DateTime<Utc>,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SafetyCheckInsResponse {
+    pub check_ins: Vec<SafetyCheckIn>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct NotificationPreferences {
     pub matches: bool,
     pub messages: bool,

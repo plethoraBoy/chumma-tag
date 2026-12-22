@@ -8,16 +8,19 @@ use async_trait::async_trait;
 use chummatag_authentication::{AuthUser, TokenService};
 use chummatag_common::ApiError;
 use chummatag_contracts::{
-    AppealRequest, BlockRequest, CreateRestrictionAdminRequest, ReportCategory, ReportRequest,
-    ResolveAppealAdminRequest, ResolveReportAdminRequest, RestrictionRequest,
+    AddTrustedContactRequest, AppealRequest, BlockRequest, CreateRestrictionAdminRequest,
+    ReportCategory, ReportRequest, ResolveAppealAdminRequest, ResolveCheckInRequest,
+    ResolveReportAdminRequest, RestrictionRequest, StartCheckInRequest,
     UpdateSafetySettingsRequest,
 };
 use chummatag_platform_adapters::MatchCloser;
 use chummatag_test_utils::TestDb;
 use chummatag_trust_safety::handlers::{
-    appeal, block, get_settings, internal_block_check, internal_create_restriction,
-    internal_list_reports, internal_purge, internal_resolve_appeal, internal_resolve_report,
-    list_blocks, my_restrictions, report, unblock, update_settings, AdminListQuery,
+    add_trusted_contact, appeal, block, get_settings, internal_block_check,
+    internal_create_restriction, internal_list_reports, internal_purge, internal_resolve_appeal,
+    internal_resolve_report, list_blocks, list_checkins, list_trusted_contacts, my_restrictions,
+    remove_trusted_contact, report, resolve_checkin, start_checkin, unblock, update_settings,
+    AdminListQuery,
 };
 use chummatag_trust_safety::AppState;
 use uuid::Uuid;
@@ -432,6 +435,27 @@ async fn purge_removes_all_safety_data_for_a_user() {
     )
     .await
     .unwrap();
+    let _ = add_trusted_contact(
+        axum::extract::State(state.clone()),
+        auth(b),
+        axum::Json(AddTrustedContactRequest {
+            name: "Mum".into(),
+            phone: "+91 90000 00001".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    let _ = start_checkin(
+        axum::extract::State(state.clone()),
+        auth(b),
+        axum::Json(StartCheckInRequest {
+            conversation_id: Uuid::new_v4(),
+            duration_minutes: 30,
+            note: None,
+        }),
+    )
+    .await
+    .unwrap();
 
     let _ = internal_purge(axum::extract::State(state.clone()), axum::extract::Path(b))
         .await
@@ -445,6 +469,8 @@ async fn purge_removes_all_safety_data_for_a_user() {
         ("trust_safety.restrictions", "user_id"),
         ("trust_safety.appeals", "user_id"),
         ("trust_safety.safety_settings", "user_id"),
+        ("trust_safety.trusted_contacts", "user_id"),
+        ("trust_safety.safety_checkins", "user_id"),
     ] {
         let count: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM {table} WHERE {user_column} = $1"
@@ -458,6 +484,168 @@ async fn purge_removes_all_safety_data_for_a_user() {
             "{table}.{user_column} still has rows for the purged user"
         );
     }
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
+    let Some((db, state, _)) = setup().await else {
+        return;
+    };
+    let owner = new_user(&state.pool).await;
+    let stranger = new_user(&state.pool).await;
+
+    // Up to three trusted contacts, listed back in creation order.
+    for n in 1..=3 {
+        let added = add_trusted_contact(
+            axum::extract::State(state.clone()),
+            auth(owner),
+            axum::Json(AddTrustedContactRequest {
+                name: format!("Contact {n}"),
+                phone: format!("+91 90000 0000{n}"),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(added.contacts.len(), n);
+    }
+    let over = add_trusted_contact(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::Json(AddTrustedContactRequest {
+            name: "Extra".into(),
+            phone: "+91 90000 00009".into(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(over, ApiError::Unprocessable(_)),
+        "the cap is enforced"
+    );
+
+    // Another user can neither see nor remove them.
+    let stranger_list = list_trusted_contacts(axum::extract::State(state.clone()), auth(stranger))
+        .await
+        .unwrap()
+        .0;
+    assert!(stranger_list.contacts.is_empty());
+    let first_id = list_trusted_contacts(axum::extract::State(state.clone()), auth(owner))
+        .await
+        .unwrap()
+        .0
+        .contacts[0]
+        .id;
+    let _ = remove_trusted_contact(
+        axum::extract::State(state.clone()),
+        auth(stranger),
+        axum::extract::Path(first_id),
+    )
+    .await
+    .unwrap();
+    let still_three = list_trusted_contacts(axum::extract::State(state.clone()), auth(owner))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(still_three.contacts.len(), 3, "a stranger cannot delete");
+
+    let after_remove = remove_trusted_contact(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::extract::Path(first_id),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(after_remove.contacts.len(), 2);
+
+    // The server owns the deadline and allows one running check-in per chat.
+    let conversation = Uuid::new_v4();
+    let checkin = start_checkin(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::Json(StartCheckInRequest {
+            conversation_id: conversation,
+            duration_minutes: 30,
+            note: Some("Coffee with Sam".into()),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(checkin.status, "active");
+    assert!(checkin.expected_by > chrono::Utc::now());
+    let duplicate = start_checkin(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::Json(StartCheckInRequest {
+            conversation_id: conversation,
+            duration_minutes: 30,
+            note: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(duplicate, ApiError::Conflict(_)));
+
+    // A stranger neither sees nor resolves it.
+    let stranger_checkins = list_checkins(axum::extract::State(state.clone()), auth(stranger))
+        .await
+        .unwrap()
+        .0;
+    assert!(stranger_checkins.check_ins.is_empty());
+    let denied = resolve_checkin(
+        axum::extract::State(state.clone()),
+        auth(stranger),
+        axum::extract::Path(checkin.id),
+        axum::Json(ResolveCheckInRequest {
+            status: "safe".into(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, ApiError::NotFound(_)));
+
+    let mine = list_checkins(axum::extract::State(state.clone()), auth(owner))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(mine.check_ins.len(), 1);
+    let resolved = resolve_checkin(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::extract::Path(checkin.id),
+        axum::Json(ResolveCheckInRequest {
+            status: "safe".into(),
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(resolved.status, "safe");
+    assert!(resolved.resolved_at.is_some());
+    let afterwards = list_checkins(axum::extract::State(state.clone()), auth(owner))
+        .await
+        .unwrap()
+        .0;
+    assert!(
+        afterwards.check_ins.is_empty(),
+        "resolved check-ins are closed"
+    );
+
+    let twice = resolve_checkin(
+        axum::extract::State(state.clone()),
+        auth(owner),
+        axum::extract::Path(checkin.id),
+        axum::Json(ResolveCheckInRequest {
+            status: "safe".into(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(twice, ApiError::NotFound(_)));
 
     db.drop().await.unwrap();
 }

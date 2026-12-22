@@ -79,13 +79,18 @@ pub struct State {
     pub locked: bool,
     pub lock_error: Option<String>,
 
-    // Chat UX (prototype: options, plan, safety check-in).
+    // Chat UX (options, plan, safety check-in).
     pub show_chat_options: bool,
     pub plan_time: TextEdit,
     pub plan_place: TextEdit,
     pub composing_plan: bool,
-    /// Active safety check-ins by conversation id (label like "10:30 pm").
-    pub checkins: HashMap<Uuid, String>,
+    /// Running safety check-ins from the server, one per chat at most.
+    pub check_ins: Vec<SafetyCheckIn>,
+    /// Trusted contacts nominated by this user.
+    pub trusted_contacts: Vec<TrustedContact>,
+    /// Fields for adding a trusted contact on the Security Centre.
+    pub trusted_name: TextEdit,
+    pub trusted_phone: TextEdit,
 
     // Sign-in / onboarding forms.
     pub phone: TextEdit,
@@ -172,7 +177,10 @@ impl Default for State {
             plan_time: TextEdit::new(""),
             plan_place: TextEdit::new(""),
             composing_plan: false,
-            checkins: HashMap::new(),
+            check_ins: Vec::new(),
+            trusted_contacts: Vec::new(),
+            trusted_name: TextEdit::new(""),
+            trusted_phone: TextEdit::new(""),
             phone: TextEdit::new(""),
             otp: TextEdit::new(""),
             birthdate: TextEdit::new(""),

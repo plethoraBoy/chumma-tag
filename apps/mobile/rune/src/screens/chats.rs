@@ -28,6 +28,8 @@ fn open_conversation(s: &mut State, id: Uuid) {
     calls.push(PendingCall::get(format!(
         "/v1/chat/transparency/users/{peer}"
     )));
+    // Last: the running check-in for this chat (if any).
+    calls.push(PendingCall::get("/v1/safety/checkins"));
     s.request(
         Action::OpenConversation {
             id,
@@ -381,7 +383,7 @@ pub(super) fn chat_thread(state: &State, p: &Palette) -> El {
                 )
                 .child(
                     ui::secondary_button("Start a safety check-in", "checkin-start", p).on_press(
-                        move |s: &mut State| s.set_checkin(conversation_id),
+                        move |s: &mut State| s.start_checkin(conversation_id),
                     ),
                 )
                 .child(
@@ -397,7 +399,7 @@ pub(super) fn chat_thread(state: &State, p: &Palette) -> El {
                         .on_press(|s: &mut State| {
                             s.show_chat_options = false;
                             s.flash = Some(
-                                "Turn on meetup sharing in Profile > Safety to share plans with a trusted contact."
+                                "Add a trusted contact in the Security Centre, then start a check-in to share it."
                                     .into(),
                             );
                         }),
@@ -493,8 +495,20 @@ pub(super) fn chat_thread(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         thread = thread.child(notice);
     }
-    if let Some(when) = state.checkins.get(&conversation_id) {
-        let when = when.clone();
+    if let Some(checkin) = state.checkin_for(conversation_id) {
+        let id = checkin.id;
+        let minutes_left = (checkin.expected_by - Utc::now()).num_minutes();
+        let detail = if minutes_left <= 0 {
+            "Check-in overdue: confirm you're safe.".to_string()
+        } else if minutes_left < 60 {
+            format!("Confirm you're safe within {minutes_left} min.")
+        } else {
+            format!(
+                "Confirm you're safe within {} h {} min.",
+                minutes_left / 60,
+                minutes_left % 60
+            )
+        };
         thread = thread.child(
             col().w_full().px(16.0).pb(6.0).child(
                 ui::card("checkin", p).padding(12.0).child(
@@ -508,14 +522,20 @@ pub(super) fn chat_thread(state: &State, p: &Palette) -> El {
                                 .grow(1.0)
                                 .gap(2.0)
                                 .child(text("Safety check-in").font(ui::SUBHEAD).color(p.text))
-                                .child(
-                                    ui::caption(format!("Confirm you're safe within {when}."), p)
-                                        .w_full(),
-                                ),
+                                .child(ui::caption(detail, p).w_full()),
                         )
                         .child(
-                            ui::small_button("I'm safe", "checkin-ok", p)
-                                .on_press(move |s: &mut State| s.clear_checkin(conversation_id)),
+                            row()
+                                .gap(6.0)
+                                .child(
+                                    ui::small_button("I'm safe", "checkin-ok", p)
+                                        .on_press(move |s: &mut State| s.resolve_checkin(id, true)),
+                                )
+                                .child(
+                                    ui::small_danger("Cancel", "checkin-cancel", p).on_press(
+                                        move |s: &mut State| s.resolve_checkin(id, false),
+                                    ),
+                                ),
                         ),
                 ),
             ),
