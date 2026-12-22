@@ -28,12 +28,18 @@ x-backend: &backend
     redis:
       condition: service_healthy
   restart: unless-stopped
+  # The services need no Linux capabilities and must never gain them.
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  init: true
   networks:
     - chummatag
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     container_name: chummatag-postgres
     environment:
       POSTGRES_USER: chummatag
@@ -51,13 +57,17 @@ services:
       retries: 12
       start_period: 5s
     restart: unless-stopped
+    # The entrypoint starts as root to prepare the data volume, so keep the
+    # default capabilities but forbid privilege escalation.
+    security_opt:
+      - no-new-privileges:true
     networks:
       - chummatag
 
   # Shared counters for the gateway's rate limits. Optional: without
   # REDIS_URL (or if Redis is down) each gateway instance limits on its own.
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: chummatag-redis
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
@@ -68,6 +78,8 @@ services:
       timeout: 3s
       retries: 12
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     networks:
       - chummatag
 
