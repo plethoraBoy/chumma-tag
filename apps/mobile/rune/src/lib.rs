@@ -103,6 +103,7 @@ mod tests {
             Screen::Birthdate,
             Screen::ProfileSetup,
             Screen::Interests,
+            Screen::Preferences,
             Screen::Emergency,
             Screen::SecurityCenter,
             Screen::Report,
@@ -212,6 +213,25 @@ mod tests {
             rt.find("base-url").is_some(),
             "the dev server field is visible"
         );
+    }
+
+    #[test]
+    fn otp_boxes_are_real_inputs_that_accept_typing() {
+        let mut state = State::default();
+        state.screen = Screen::Otp;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        for index in 0..6 {
+            assert!(
+                rt.find(&format!("otp-digit-{index}")).is_some(),
+                "box {index} is a real input"
+            );
+        }
+        rt.click("otp-digit-0");
+        rt.frame(1.0 / 60.0);
+        rt.ime(rune::Ime::Commit("1".into()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.otp_digits[0].text, "1");
     }
 
     #[test]

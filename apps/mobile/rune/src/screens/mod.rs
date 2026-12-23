@@ -27,6 +27,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Birthdate => birthdate(state, &p),
             Screen::ProfileSetup => profile_setup(state, &p),
             Screen::Interests => interests(state, &p),
+            Screen::Preferences => preferences(state, &p),
             Screen::Emergency => emergency(state, &p),
             Screen::SecurityCenter => security_center(state, &p),
             Screen::Report => report(state, &p),

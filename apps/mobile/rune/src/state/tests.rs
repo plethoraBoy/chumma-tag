@@ -2,31 +2,33 @@ use super::apply::*;
 use super::*;
 
 #[test]
-fn onboarding_routing_prefers_birthdate_then_profile_then_interests() {
+fn onboarding_routing_is_profile_then_interests_then_birthdate() {
     let mut state = State::default();
     state.session = Some(Session::default());
-    state.onboarding = Onboarding {
-        needs_birthdate: true,
-        ..Onboarding::default()
-    };
-    state.route_after_onboarding();
-    assert_eq!(state.screen, Screen::Birthdate);
-
+    // Everything is missing: the first run starts with the name.
     state.onboarding = Onboarding {
         needs_profile: true,
+        needs_interests: true,
+        needs_birthdate: true,
+        needs_preferences: true,
         ..Onboarding::default()
     };
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::ProfileSetup);
 
-    state.onboarding = Onboarding {
-        needs_interests: true,
-        ..Onboarding::default()
-    };
+    state.onboarding.needs_profile = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Interests);
 
-    state.onboarding = Onboarding::default();
+    state.onboarding.needs_interests = false;
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Birthdate);
+
+    state.onboarding.needs_birthdate = false;
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Preferences);
+
+    state.onboarding.needs_preferences = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Main);
 }

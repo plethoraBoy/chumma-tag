@@ -163,16 +163,20 @@ impl State {
     }
 
     pub fn route_after_onboarding(&mut self) {
-        if self.onboarding.needs_birthdate {
-            self.screen = Screen::Birthdate;
-        } else if self.onboarding.needs_profile {
+        // First-run order: name, then interests (and who you want to see),
+        // then the 18+ birthdate check before the app opens.
+        if self.onboarding.needs_profile {
             self.screen = Screen::ProfileSetup;
-        } else if self.onboarding.needs_interests || self.onboarding.needs_preferences {
+        } else if self.onboarding.needs_interests {
             self.screen = Screen::Interests;
             self.request(
                 Action::LoadInterests,
                 vec![PendingCall::get("/v1/profile/interests")],
             );
+        } else if self.onboarding.needs_birthdate {
+            self.screen = Screen::Birthdate;
+        } else if self.onboarding.needs_preferences {
+            self.screen = Screen::Preferences;
         } else {
             self.screen = Screen::Main;
             self.tab = Tab::Discover;
