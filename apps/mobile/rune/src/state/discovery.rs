@@ -111,14 +111,34 @@ impl State {
 
     /// Persist the age range this person is looking for, then refresh cards.
     pub fn save_age_range(&mut self) {
-        let mut min: i32 = self.age_min.text.trim().parse().unwrap_or(18);
-        let mut max: i32 = self.age_max.text.trim().parse().unwrap_or(99);
-        // A swapped range is a typo, not an error.
-        if min > max {
-            std::mem::swap(&mut min, &mut max);
+        let parse_age = |text: &str, fallback: i32| -> Result<i32, String> {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(fallback);
+            }
+            trimmed
+                .parse::<i32>()
+                .map_err(|_| "Ages are whole numbers.".to_string())
+        };
+        let min = match parse_age(&self.age_min.text, 18) {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                return;
+            }
+        };
+        let max = match parse_age(&self.age_max.text, 99) {
+            Ok(value) => value,
+            Err(message) => {
+                self.error = Some(message);
+                return;
+            }
+        };
+        // Never silently swap or clamp: show the mismatch instead.
+        if let Err(issue) = chummatag_validation::cross::age_range(min, max) {
+            self.error = Some(issue.message);
+            return;
         }
-        min = min.clamp(18, 99);
-        max = max.clamp(min, 99);
         self.age_min = TextEdit::new(min.to_string());
         self.age_max = TextEdit::new(max.to_string());
         self.request(

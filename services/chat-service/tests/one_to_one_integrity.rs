@@ -59,7 +59,7 @@ async fn open(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
     let (a, b) = (a.min(b), a.max(b));
     internal_create_conversation(
         axum::extract::State(state.clone()),
-        axum::Json(InternalCreateConversationRequest {
+        chummatag_common::ApiJson(InternalCreateConversationRequest {
             match_id,
             user_a: a,
             user_b: b,
@@ -81,7 +81,7 @@ async fn try_open(
 ) -> Result<Uuid, chummatag_common::ApiError> {
     internal_create_conversation(
         axum::extract::State(state.clone()),
-        axum::Json(InternalCreateConversationRequest {
+        chummatag_common::ApiJson(InternalCreateConversationRequest {
             match_id,
             user_a: a,
             user_b: b,

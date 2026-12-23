@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::extract::{Extension, Form, Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use chummatag_admin::backend::{AccountStatus, EvidenceContent, IdentityAdmin, ModerationApi};
 use chummatag_admin::bootstrap::{ensure_bootstrap_admin, DEV_MFA_SECRET};
@@ -268,7 +268,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     let response = login(
         State(state.clone()),
         HeaderMap::new(),
-        Form(LoginForm {
+        chummatag_common::ApiForm(LoginForm {
             email: "admin@chummatag.local".into(),
             password: "wrong-password".into(),
             mfa_code: totp::code_at(DEV_MFA_SECRET, now_secs()).unwrap(),
@@ -281,7 +281,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     let response = login(
         State(state.clone()),
         HeaderMap::new(),
-        Form(LoginForm {
+        chummatag_common::ApiForm(LoginForm {
             email: "admin@chummatag.local".into(),
             password: "ChangeMe-Admin-1!".into(),
             mfa_code: "000000".into(),
@@ -295,7 +295,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
         let _ = login(
             State(state.clone()),
             HeaderMap::new(),
-            Form(LoginForm {
+            chummatag_common::ApiForm(LoginForm {
                 email: "admin@chummatag.local".into(),
                 password: "wrong-password".into(),
                 mfa_code: totp::code_at(DEV_MFA_SECRET, now_secs()).unwrap(),
@@ -306,7 +306,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     let locked = login(
         State(state.clone()),
         HeaderMap::new(),
-        Form(login_form("ChangeMe-Admin-1!")),
+        chummatag_common::ApiForm(login_form("ChangeMe-Admin-1!")),
     )
     .await;
     assert_eq!(locked.status(), StatusCode::UNAUTHORIZED);
@@ -320,7 +320,7 @@ async fn login_needs_password_and_totp_and_locks_out_after_failures() {
     let ok = login(
         State(state.clone()),
         HeaderMap::new(),
-        Form(login_form("ChangeMe-Admin-1!")),
+        chummatag_common::ApiForm(login_form("ChangeMe-Admin-1!")),
     )
     .await;
     assert_eq!(ok.status(), StatusCode::SEE_OTHER);
@@ -350,7 +350,7 @@ async fn moderator_resolution_requires_csrf_and_writes_audit() {
         State(state.clone()),
         Extension(moderator.clone()),
         Path(report_id),
-        Form(ResolveReportForm {
+        chummatag_common::ApiForm(ResolveReportForm {
             csrf: "forged".into(),
             user_id: target,
             resolution: "dismissed".into(),
@@ -372,7 +372,7 @@ async fn moderator_resolution_requires_csrf_and_writes_audit() {
         State(state.clone()),
         Extension(moderator.clone()),
         Path(report_id),
-        Form(ResolveReportForm {
+        chummatag_common::ApiForm(ResolveReportForm {
             csrf: "correct-csrf".into(),
             user_id: target,
             resolution: "action_taken".into(),
@@ -420,7 +420,7 @@ async fn auditor_cannot_moderate_or_change_status() {
         State(state.clone()),
         Extension(auditor.clone()),
         Path(Uuid::new_v4()),
-        Form(ResolveReportForm {
+        chummatag_common::ApiForm(ResolveReportForm {
             csrf: "csrf-value".into(),
             user_id: Uuid::new_v4(),
             resolution: "dismissed".into(),
@@ -442,7 +442,7 @@ async fn auditor_cannot_moderate_or_change_status() {
         State(state.clone()),
         Extension(auditor),
         Path(Uuid::new_v4()),
-        Form(SetStatusForm {
+        chummatag_common::ApiForm(SetStatusForm {
             csrf: "csrf-value".into(),
             status: "banned".into(),
             reason: None,
@@ -661,7 +661,7 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
     let old_login = login(
         State(_state.clone()),
         HeaderMap::new(),
-        Form(LoginForm {
+        chummatag_common::ApiForm(LoginForm {
             email: email.into(),
             password: "ChangeMe-Admin-1!".into(),
             mfa_code: old_code,
@@ -676,7 +676,7 @@ async fn mfa_recovery_rotates_the_secret_revokes_sessions_and_audits() {
     let new_login = login(
         State(_state.clone()),
         HeaderMap::new(),
-        Form(LoginForm {
+        chummatag_common::ApiForm(LoginForm {
             email: email.into(),
             password: "ChangeMe-Admin-1!".into(),
             mfa_code: new_code,

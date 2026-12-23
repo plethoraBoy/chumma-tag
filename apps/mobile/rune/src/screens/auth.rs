@@ -16,9 +16,14 @@ fn full_phone(state: &State) -> String {
 }
 
 fn request_otp(s: &mut State) {
+    let country = s.country_code.text.trim();
+    if country.is_empty() || !country.chars().all(|c| c.is_ascii_digit() || c == '+') {
+        s.error = Some("Country code: digits only, like +1 or +91.".into());
+        return;
+    }
     let phone = full_phone(s);
-    if phone.len() < 9 {
-        s.error = Some("Enter the country code and your phone number.".into());
+    if let Err(issue) = chummatag_validation::parse_phone(&phone, None) {
+        s.error = Some(issue.message);
         return;
     }
     s.request(
@@ -93,8 +98,8 @@ fn otp_code(state: &State) -> String {
 
 fn submit_otp(s: &mut State) {
     let code = otp_code(s);
-    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
-        s.error = Some("Enter the six-digit code.".into());
+    if let Err(issue) = chummatag_validation::validate_otp_code(&code) {
+        s.error = Some(issue.message);
         return;
     }
     let phone = full_phone(s);
@@ -341,12 +346,20 @@ pub(super) fn birthdate(state: &State, p: &Palette) -> El {
 }
 
 fn submit_profile(s: &mut State) {
-    let display_name = s.display_name.text.trim().to_string();
-    if display_name.len() < 2 {
-        s.error = Some("Pick a display name (2+ characters).".into());
-        return;
-    }
-    let bio = s.bio.text.trim().to_string();
+    let display_name = match chummatag_validation::validate_display_name(&s.display_name.text) {
+        Ok(name) => name,
+        Err(issue) => {
+            s.error = Some(format!("Display name: {}", issue.message));
+            return;
+        }
+    };
+    let bio = match chummatag_validation::validate_bio(&s.bio.text) {
+        Ok(bio) => bio,
+        Err(issue) => {
+            s.error = Some(format!("Bio: {}", issue.message));
+            return;
+        }
+    };
     s.request(
         Action::SaveProfile,
         vec![PendingCall::put(
@@ -428,14 +441,34 @@ fn submit_interests(s: &mut State) {
 }
 
 fn submit_preferences(s: &mut State) {
-    let mut age_min: i32 = s.age_min.text.trim().parse().unwrap_or(18);
-    let mut age_max: i32 = s.age_max.text.trim().parse().unwrap_or(99);
-    // Forgiving input: a swapped range is a typo, not an error.
-    if age_min > age_max {
-        std::mem::swap(&mut age_min, &mut age_max);
+    let parse_age = |text: &str, fallback: i32| -> Result<i32, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(fallback);
+        }
+        trimmed
+            .parse::<i32>()
+            .map_err(|_| "Ages are whole numbers.".to_string())
+    };
+    let age_min = match parse_age(&s.age_min.text, 18) {
+        Ok(value) => value,
+        Err(message) => {
+            s.error = Some(message);
+            return;
+        }
+    };
+    let age_max = match parse_age(&s.age_max.text, 99) {
+        Ok(value) => value,
+        Err(message) => {
+            s.error = Some(message);
+            return;
+        }
+    };
+    // Never silently swap or clamp: that would change what the user asked for.
+    if let Err(issue) = chummatag_validation::cross::age_range(age_min, age_max) {
+        s.error = Some(issue.message);
+        return;
     }
-    age_min = age_min.clamp(18, 99);
-    age_max = age_max.clamp(age_min, 99);
     s.request(
         Action::SavePreferences,
         vec![PendingCall::put(

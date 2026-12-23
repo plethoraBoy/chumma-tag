@@ -83,7 +83,7 @@ async fn open_conversation(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
     let pair = (a.min(b), a.max(b));
     internal_create_conversation(
         axum::extract::State(state.clone()),
-        axum::Json(InternalCreateConversationRequest {
+        chummatag_common::ApiJson(InternalCreateConversationRequest {
             match_id: create_match(state, a, b).await,
             user_a: pair.0,
             user_b: pair.1,
@@ -122,7 +122,7 @@ async fn conversation_is_created_once_and_messages_flow() {
     for _ in 0..2 {
         let body = internal_create_conversation(
             axum::extract::State(state.clone()),
-            axum::Json(InternalCreateConversationRequest {
+            chummatag_common::ApiJson(InternalCreateConversationRequest {
                 match_id,
                 user_a: pair.0,
                 user_b: pair.1,
@@ -259,7 +259,7 @@ async fn attachments_are_validated_and_stored() {
         axum::extract::State(state.clone()),
         user.clone(),
         axum::extract::Path(conversation_id),
-        axum::Json(AttachmentBody {
+        chummatag_common::ApiJson(AttachmentBody {
             mime: "image/png".into(),
             data_base64: png_1x1.into(),
             encrypted: false,
@@ -274,7 +274,7 @@ async fn attachments_are_validated_and_stored() {
         axum::extract::State(state.clone()),
         user,
         axum::extract::Path(conversation_id),
-        axum::Json(AttachmentBody {
+        chummatag_common::ApiJson(AttachmentBody {
             mime: "application/pdf".into(),
             data_base64: png_1x1.into(),
             encrypted: false,
@@ -369,9 +369,10 @@ async fn attachment_download_requires_conversation_membership() {
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(conversation_id),
-        axum::Json(AttachmentBody {
+        chummatag_common::ApiJson(AttachmentBody {
             mime: "image/png".into(),
-            data_base64: "aGVsbG8=".into(),
+            // A real 1x1 PNG: the upload path now verifies magic numbers.
+            data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".into(),
             encrypted: false,
         }),
     )

@@ -38,7 +38,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/profile/me",
             get(handlers::get_me).put(handlers::update_me),
         )
-        .route("/v1/profile/me/avatar", post(handlers::upload_avatar))
+        .route(
+            "/v1/profile/me/avatar",
+            post(handlers::upload_avatar)
+                // 2 MB of image is ~2.7 MB once base64-encoded in JSON.
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route(
             "/v1/profile/me/preferences",
             get(handlers::get_preferences).put(handlers::update_preferences),

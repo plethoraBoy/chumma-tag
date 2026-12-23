@@ -9,7 +9,7 @@ the Rune client, and a server-rendered staff administration console.
 - `services/` — API gateway, identity, profile, discovery, matching, chat,
   trust and safety, notifications, and staff administration.
 - `crates/` — shared API contracts, configuration, authentication, database,
-  observability, common utilities, and test helpers.
+  observability, the validation engine, common utilities, and test helpers.
 - `apps/mobile/rune/` — the Rune-powered client. It is a separate Cargo
   package and is intentionally excluded from the root workspace.
 - `migrations/` — PostgreSQL schema migrations.

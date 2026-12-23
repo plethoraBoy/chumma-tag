@@ -21,7 +21,10 @@ use redis::aio::MultiplexedConnection;
 use serde_json::json;
 use uuid::Uuid;
 
-pub const MAX_BODY_BYTES: usize = 12 * 1024 * 1024;
+/// Hard ceiling for a proxied request body. The largest legitimate payload is
+/// a 10 MB moderation-evidence upload, which is base64-encoded in JSON
+/// (~13.4 MB); services apply their own, tighter per-route limits below this.
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Headers that must never be forwarded between the gateway and upstreams.
 const HOP_BY_HOP: &[&str] = &[

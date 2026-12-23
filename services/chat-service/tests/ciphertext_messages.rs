@@ -63,7 +63,7 @@ async fn open_conversation(state: &AppState, a: Uuid, b: Uuid) -> Uuid {
     .unwrap();
     let response = internal_create_conversation(
         axum::extract::State(state.clone()),
-        axum::Json(InternalCreateConversationRequest {
+        chummatag_common::ApiJson(InternalCreateConversationRequest {
             match_id,
             user_a,
             user_b,
@@ -91,7 +91,7 @@ async fn register(state: &AppState, user: Uuid, device: Uuid) -> vodozemac::olm:
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: device,
             identity_key: identity(device),
             signing_key: account.ed25519_key().to_base64(),
@@ -120,7 +120,7 @@ async fn approve(
         axum::extract::State(state.clone()),
         auth(user),
         axum::extract::Path(device),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: approver_device,
             signature,
         }),
@@ -255,7 +255,7 @@ async fn encrypted_attachments_are_opaque_and_need_a_key_message() {
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(conversation),
-        axum::Json(AttachmentBody {
+        chummatag_common::ApiJson(AttachmentBody {
             mime: "image/png".into(),
             data_base64: "b3BhcXVlIGVuY3J5cHRlZCBwYXlsb2Fk".into(),
             encrypted: true,

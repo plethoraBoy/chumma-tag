@@ -457,6 +457,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "chummatag-validation",
  "http",
  "serde",
  "serde_json",
@@ -718,6 +719,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "chummatag-validation"
+version = "0.1.0"
 
 [[package]]
 name = "cipher"

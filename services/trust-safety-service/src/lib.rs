@@ -49,7 +49,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/safety/reports/{id}/evidence",
-            post(handlers::submit_evidence),
+            post(handlers::submit_evidence)
+                // 10 MB of evidence is ~13.4 MB once base64-encoded in JSON.
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route(
             "/v1/safety/settings",

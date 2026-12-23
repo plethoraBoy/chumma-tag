@@ -10,7 +10,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{
+    validation::{self, ValidationCode, ValidationIssue},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     AvatarUploadRequest, AvatarUploadResponse, Badge, InterestCatalogResponse, InternalProfileView,
     InternalSocialEvent, MyProfileResponse, OnboardingState, Preferences, Profile, Quest,
@@ -58,28 +61,42 @@ type QuestProgressRow = (
 );
 
 fn validate_display_name(raw: &str) -> Result<String, ApiError> {
-    let name = raw.trim();
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err(ApiError::unprocessable(
-            "display name must be 1-40 characters",
-        ));
-    }
-    if name.chars().any(|c| c.is_control()) {
-        return Err(ApiError::unprocessable(
-            "display name contains invalid characters",
-        ));
-    }
-    Ok(name.to_string())
+    Ok(validation::validate_display_name(raw)?)
 }
 
 fn validate_bio(raw: &str) -> Result<String, ApiError> {
-    let bio = raw.trim();
-    if bio.chars().count() > 500 {
-        return Err(ApiError::unprocessable(
-            "bio must be at most 500 characters",
-        ));
+    Ok(validation::validate_bio(raw)?)
+}
+
+fn validate_avatar_url(raw: &str) -> Result<Option<String>, ApiError> {
+    let value = raw.trim();
+    if value.is_empty() {
+        // An empty string clears the avatar.
+        return Ok(None);
     }
-    Ok(bio.to_string())
+    let Some(name) = value.strip_prefix("/media/avatars/") else {
+        return Err(ValidationIssue::new(
+            ValidationCode::UnsupportedValue,
+            "avatar_url must be a server-issued /media/avatars/ path",
+        )
+        .into());
+    };
+    if name.is_empty()
+        || name.len() > 120
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(ValidationIssue::new(
+            ValidationCode::InvalidFormat,
+            "avatar_url is not a valid media path",
+        )
+        .into());
+    }
+    Ok(Some(format!("/media/avatars/{name}")))
 }
 
 fn validate_interests(list: &[String]) -> Result<Vec<String>, ApiError> {
@@ -109,19 +126,14 @@ fn validate_languages(list: &[String]) -> Result<Vec<String>, ApiError> {
             "at most {MAX_LANGUAGES} languages"
         )));
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for item in list {
-        let lang = item.trim();
-        if lang.is_empty()
-            || lang.len() > 12
-            || !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        let lang = validation::validate_language_tag(item)?;
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&lang))
         {
-            return Err(ApiError::unprocessable(format!(
-                "invalid language '{item}'"
-            )));
-        }
-        if !out.contains(&lang.to_string()) {
-            out.push(lang.to_string());
+            out.push(lang);
         }
     }
     Ok(out)
@@ -218,8 +230,16 @@ pub async fn get_me(
 pub async fn update_me(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<UpdateProfileRequest>,
+    ApiJson(body): ApiJson<UpdateProfileRequest>,
 ) -> ApiResult<Json<MyProfileResponse>> {
+    validation::cross::require_any_update(&[
+        ("display_name", body.display_name.is_some()),
+        ("bio", body.bio.is_some()),
+        ("avatar_url", body.avatar_url.is_some()),
+        ("interests", body.interests.is_some()),
+        ("languages", body.languages.is_some()),
+        ("visibility", body.visibility.is_some()),
+    ])?;
     let mut tx = state.pool.begin().await?;
 
     let exists: bool =
@@ -259,6 +279,7 @@ pub async fn update_me(
             .await?;
     }
     if let Some(avatar) = &body.avatar_url {
+        let avatar = validate_avatar_url(avatar)?;
         sqlx::query(
             "UPDATE profiles.profiles SET avatar_url = $1, updated_at = now() WHERE user_id = $2",
         )
@@ -322,8 +343,15 @@ pub async fn get_preferences(
 pub async fn update_preferences(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<UpdatePreferencesRequest>,
+    ApiJson(body): ApiJson<UpdatePreferencesRequest>,
 ) -> ApiResult<Json<Preferences>> {
+    validation::cross::require_any_update(&[
+        ("looking_for", body.looking_for.is_some()),
+        ("age_min", body.age_min.is_some()),
+        ("age_max", body.age_max.is_some()),
+        ("discoverable", body.discoverable.is_some()),
+        ("languages", body.languages.is_some()),
+    ])?;
     if let Some(looking_for) = &body.looking_for {
         if looking_for
             .iter()
@@ -332,16 +360,18 @@ pub async fn update_preferences(
             return Err(ApiError::unprocessable("unknown looking_for option"));
         }
     }
-    if let Some(age_min) = body.age_min {
-        if !(18..=99).contains(&age_min) {
-            return Err(ApiError::unprocessable("age_min must be 18-99"));
-        }
-    }
-    if let Some(age_max) = body.age_max {
-        if !(18..=99).contains(&age_max) {
-            return Err(ApiError::unprocessable("age_max must be 18-99"));
-        }
-    }
+    // Cross-field: validate the effective range, taking the stored values for
+    // whichever end was not sent.
+    let current = load_preferences(&state.pool, user.user_id).await?;
+    let effective_min = body
+        .age_min
+        .or(current.as_ref().map(|p| p.age_min))
+        .unwrap_or(18);
+    let effective_max = body
+        .age_max
+        .or(current.as_ref().map(|p| p.age_max))
+        .unwrap_or(99);
+    validation::cross::age_range(effective_min, effective_max)?;
     let languages = match &body.languages {
         Some(list) => Some(validate_languages(list)?),
         None => None,
@@ -398,7 +428,7 @@ pub async fn update_preferences(
 pub async fn upload_avatar(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<AvatarUploadRequest>,
+    ApiJson(body): ApiJson<AvatarUploadRequest>,
 ) -> ApiResult<Json<AvatarUploadResponse>> {
     let ext = match body.mime.as_str() {
         "image/png" => "png",
@@ -409,11 +439,9 @@ pub async fn upload_avatar(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(body.data_base64.trim())
         .map_err(|_| ApiError::bad_request("data_base64 is not valid base64"))?;
-    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
-        return Err(ApiError::unprocessable(
-            "avatar must be between 1 byte and 2 MB",
-        ));
-    }
+    // The declared type must match the actual bytes (magic numbers), so a
+    // renamed HTML file can never be stored and served as an avatar.
+    validation::media::validate_image(&body.mime, &bytes, MAX_AVATAR_BYTES)?;
 
     let dir = PathBuf::from(&state.settings.uploads_dir).join("avatars");
     tokio::fs::create_dir_all(&dir)
@@ -609,13 +637,14 @@ pub async fn internal_hints(
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let users = query.get("users").map(String::as_str).unwrap_or_default();
-    let mut parts = users
+    let parts: Vec<&str> = users
         .split(',')
         .map(str::trim)
-        .filter(|part| !part.is_empty());
-    let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+        .filter(|part| !part.is_empty())
+        .collect();
+    let [a, b] = parts.as_slice() else {
         return Err(ApiError::bad_request(
-            "users must be two comma-separated ids",
+            "users must be exactly two comma-separated ids",
         ));
     };
     let (Ok(a), Ok(b)) = (Uuid::parse_str(a), Uuid::parse_str(b)) else {
@@ -639,7 +668,7 @@ pub async fn internal_hints(
 pub async fn internal_social_event(
     State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
-    Json(body): Json<InternalSocialEvent>,
+    ApiJson(body): ApiJson<InternalSocialEvent>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let (badge, quest) = match body.event.as_str() {
         "first_tag" => (Some("first-tag"), Some("first-tag")),

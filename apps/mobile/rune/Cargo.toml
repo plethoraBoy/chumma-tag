@@ -31,6 +31,9 @@ argon2 = "0.5"
 base64 = "0.22"
 sha2 = "0.10"
 getrandom = "0.2"
+# The same validation engine the services use, so a field is checked
+# identically on the phone and on the server.
+chummatag-validation = { path = "../../../crates/validation" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

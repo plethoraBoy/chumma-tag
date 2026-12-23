@@ -557,3 +557,53 @@ async fn internal_routes_accept_only_scoped_callers() {
 
     db.drop().await.unwrap();
 }
+
+/// Every request-body rejection is the project envelope with a stable code,
+/// not Axum's plain-text rejection.
+#[tokio::test]
+async fn malformed_request_bodies_use_the_error_envelope() {
+    let Some((db, app)) = setup().await else {
+        return;
+    };
+    let cases = [
+        // Malformed JSON.
+        (
+            "application/json",
+            "{\"phone\":",
+            StatusCode::BAD_REQUEST,
+            "validation.invalid_format",
+        ),
+        // Valid JSON, wrong shape (missing required field).
+        (
+            "application/json",
+            "{\"not_phone\":\"+15550109999\"}",
+            StatusCode::BAD_REQUEST,
+            "validation.invalid_format",
+        ),
+        // Not JSON at all.
+        (
+            "text/plain",
+            "phone=+15550109999",
+            StatusCode::BAD_REQUEST,
+            "validation.invalid_format",
+        ),
+    ];
+    for (content_type, body, expected_status, expected_code) in cases {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/otp/request")
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), expected_status, "{body}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).expect("envelope JSON");
+        assert_eq!(value["error"]["code"], expected_code, "{body}");
+        assert!(value["error"]["message"].is_string());
+    }
+
+    db.drop().await.unwrap();
+}
