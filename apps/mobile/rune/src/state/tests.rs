@@ -881,3 +881,25 @@ fn a_rewritten_device_history_is_detected_against_the_pin() {
     let err = super::util::verify_transparency(&mut state, peer, &broken).unwrap_err();
     assert!(err.contains("chain"), "{err}");
 }
+
+#[test]
+fn theme_preferences_survive_sign_out_and_account_switching() {
+    use crate::theme::AppearanceMode;
+
+    let mut state = State::default();
+    state.theme.set_appearance(AppearanceMode::Dark);
+    state.theme.select_theme("ocean");
+
+    state.session = Some(Session::default());
+    state.sign_out_locally();
+    assert_eq!(
+        state.theme.settings.active, "ocean",
+        "signing out keeps the theme"
+    );
+    assert_eq!(state.theme.settings.appearance, AppearanceMode::Dark);
+
+    // A different account resets the E2EE identity, never the appearance.
+    state.reset_device_identity();
+    assert_eq!(state.theme.settings.active, "ocean");
+    assert_eq!(state.theme.settings.appearance, AppearanceMode::Dark);
+}

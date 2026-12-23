@@ -15,6 +15,7 @@ pub mod models;
 pub mod screens;
 pub mod state;
 pub mod storage;
+pub mod theme;
 pub mod ui;
 
 use rune::{App, AppSpec, Key, KeyEvent, Tx};
@@ -33,6 +34,10 @@ pub fn nav_back(state: &mut State) -> bool {
     } else if state.screen == state::Screen::SecurityCenter {
         state.screen = state::Screen::Main;
         state.tab = state::Tab::Profile;
+        true
+    } else if state.screen == state::Screen::ThemeStudio {
+        // The editor backs out to the gallery, the gallery to Profile.
+        state.theme_studio_back();
         true
     } else if state.open_conversation.is_some() {
         state.open_conversation = None;
@@ -87,6 +92,111 @@ mod tests {
 
     fn runtime(state: State) -> Runtime<State> {
         Runtime::new(state, screens::view, (360.0, 800.0), Env::new(true, 3.0))
+    }
+
+    #[test]
+    fn the_selected_theme_paints_every_screen() {
+        use theme::AppearanceMode;
+        let screens = [
+            Screen::Phone,
+            Screen::Otp,
+            Screen::Birthdate,
+            Screen::ProfileSetup,
+            Screen::Interests,
+            Screen::Emergency,
+            Screen::SecurityCenter,
+            Screen::Report,
+            Screen::ThemeStudio,
+            Screen::Main,
+        ];
+        for screen in screens {
+            let mut state = State::default();
+            state.theme.set_appearance(AppearanceMode::Dark);
+            state.theme.select_theme("ocean");
+            state.screen = screen;
+            let expected = state.palette(true).bg;
+            let mut rt = runtime(state);
+            rt.frame(0.0);
+            let root = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("app-root"))
+                .expect("app root is painted");
+            assert_eq!(
+                root.fill, expected,
+                "{screen:?} must use the active theme's background"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_theme_paints_the_app_and_the_studio_renders_it() {
+        use theme::{AppearanceMode, TokenId};
+        let mut state = State::default();
+        state.theme.set_appearance(AppearanceMode::Dark);
+        state.theme.create_custom(true);
+        state.theme.studio_select_token(TokenId::Bg);
+        state.theme.studio.hex = rune::TextEdit::new("#123456");
+        state.theme.studio_hex_submit();
+        let expected = state.palette(true).bg;
+        state.screen = Screen::ThemeStudio;
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        let root = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("app-root"))
+            .expect("app root is painted");
+        assert_eq!(root.fill, expected);
+        // The editor renders every part of the studio, not just the list.
+        for key in [
+            "theme-studio-editor",
+            "theme-back",
+            "theme-name",
+            "theme-variant-light",
+            "theme-variant-dark",
+            "theme-preview",
+            "theme-preview-input",
+            "theme-token-bg",
+            "theme-hex",
+            "theme-hue",
+            "theme-sv",
+            "theme-undo",
+            "theme-reset",
+            "theme-done",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} is rendered");
+        }
+    }
+
+    #[test]
+    fn the_studio_switches_appearance_and_presets_live() {
+        use theme::AppearanceMode;
+        let state = State {
+            screen: Screen::ThemeStudio,
+            ..State::default()
+        };
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        rt.click("theme-mode-dark");
+        assert_eq!(
+            rt.state.theme.settings.appearance,
+            AppearanceMode::Dark,
+            "the mode chip applies at once"
+        );
+        rt.click("theme-preset-midnight");
+        assert_eq!(rt.state.theme.settings.active, "midnight");
+        // The whole app repaints with the new theme; settle the colour
+        // springs first so the check reads the final palette.
+        let expected = rt.state.palette(true).bg;
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let root = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("app-root"))
+            .expect("app root");
+        assert_eq!(root.fill, expected);
     }
 
     #[test]

@@ -22,8 +22,8 @@ pub struct State {
     pub busy: bool,
     pub error: Option<String>,
     pub flash: Option<String>,
-    /// Light/dark override picked in Profile; `None` follows the system.
-    pub dark_override: Option<bool>,
+    /// Theme selection, custom themes, persistence and the Theme Studio.
+    pub theme: crate::theme::ThemeRuntime,
     /// True when this device is waiting for another device's approval.
     pub device_pending: bool,
     /// All devices of the signed-in account (including pending ones).
@@ -149,7 +149,7 @@ impl Default for State {
             busy: false,
             error: None,
             flash: None,
-            dark_override: None,
+            theme: crate::theme::ThemeRuntime::default(),
             device_pending: false,
             my_devices: Vec::new(),
             pin_set: false,

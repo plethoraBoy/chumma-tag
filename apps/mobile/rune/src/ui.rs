@@ -1,14 +1,20 @@
 //! Design tokens and shared UI building blocks.
 //!
-//! One visual language in two appearances: an ink-black ground, quiet graphite
-//! cards, bright ink, and a single white "do this" pill. Green is reserved for
-//! presence and success, coral for danger. Inter carries every size; hierarchy
-//! comes from weight and tracking, not from a second display face.
+//! One visual language in any theme: every colour resolves from the active
+//! [`ThemeTokens`] palette, and semantic relationships (readable ink on a
+//! fill, soft tints, shadows) are derived here instead of being authored.
+//! Inter carries every size; hierarchy comes from weight and tracking, not
+//! from a second display face.
 
 use rune::{
     el, text, text_input, Color, Curve, Easing, El, Family, Icon, ScrollSpec, Spring, TextEdit,
     TextStyle, Transition,
 };
+
+use crate::theme::color::{
+    best_ink, mix, oklab_distance, readable_on, with_alpha, COMFORTABLE, GRAPHIC, READABLE,
+};
+use crate::theme::{ThemeTokens, TokenId};
 
 const UI_FAMILY: Family = Family::Named("Inter");
 
@@ -90,7 +96,8 @@ pub const NUMERAL: TextStyle = TextStyle::new(26.0, 800.0)
 // Palette
 // ---------------------------------------------------------------------------
 
-/// ChummaTag's semantic colours for one appearance. Solid colours only.
+/// ChummaTag's semantic colours for one appearance, resolved from a theme.
+/// Solid colours only; tints are explicit alpha colours.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
@@ -104,6 +111,8 @@ pub struct Palette {
     /// Primary action colour, with its readable foreground.
     pub brand: Color,
     pub on_brand: Color,
+    /// The accent when it is read as text on the ground, not filled.
+    pub brand_text: Color,
     /// Bright butter highlight, always paired with dark ink.
     pub butter: Color,
     pub on_butter: Color,
@@ -113,6 +122,11 @@ pub struct Palette {
     /// Success green: presence, toggles, counts.
     pub mint: Color,
     pub mint_soft: Color,
+    pub on_mint: Color,
+    pub warning: Color,
+    pub warning_soft: Color,
+    pub info: Color,
+    pub info_soft: Color,
     pub border: Color,
     pub border_strong: Color,
     pub shadow: Color,
@@ -124,74 +138,125 @@ pub struct Palette {
     pub peach: Color,
     pub mint_fill: Color,
     pub on_pastel: Color,
+    // Navigation.
+    pub nav_bg: Color,
+    pub nav_active: Color,
+    pub nav_active_ink: Color,
+    pub nav_inactive: Color,
+    /// Glyphs that are not tied to a status.
+    pub icon: Color,
+    pub focus: Color,
+    pub disabled: Color,
 }
 
-pub fn palette(dark: bool) -> Palette {
-    let pastels = (
-        Color::srgb(0xD9DDF4),
-        Color::srgb(0xEED7C8),
-        Color::srgb(0xCCE7DA),
-        Color::srgb(0x1D2537),
-    );
-    if dark {
-        // Ink black ground, graphite cards, white action pill.
-        Palette {
-            dark,
-            bg: Color::srgb(0x08080A),
-            surface: Color::srgb(0x19191C),
-            surface_alt: Color::srgb(0x232327),
-            input: Color::srgb(0x141417),
-            text: Color::srgb(0xF5F5F7),
-            muted: Color::srgb(0x98989F),
-            // Kept at 4.5:1 on the card surface: micro text is still text.
-            faint: Color::srgb(0x8A8A92),
-            brand: Color::srgb(0xF5F5F7),
-            on_brand: Color::srgb(0x0A0A0C),
-            butter: Color::srgb(0xE9CA82),
-            on_butter: Color::srgb(0x211A0A),
-            coral: Color::srgb(0xFF6961),
-            coral_soft: Color::srgba(0xFF69611F),
-            mint: Color::srgb(0x30D158),
-            mint_soft: Color::srgba(0x30D1581F),
-            border: Color::srgba(0xFFFFFF0F),
-            border_strong: Color::srgba(0xFFFFFF1F),
-            shadow: Color::srgba(0x00000080),
-            avatar_fill: Color::srgb(0x32353D),
-            avatar_ink: Color::srgb(0xF5F5F7),
-            lilac: pastels.0,
-            peach: pastels.1,
-            mint_fill: pastels.2,
-            on_pastel: pastels.3,
+/// Resolve authored tokens into the semantic palette screens draw with.
+///
+/// Readability is enforced, not trusted: text colours are lifted until they
+/// meet their contrast floor on every surface they can land on, ink on fills
+/// is chosen automatically, and success is kept perceptually apart from the
+/// fixed safety red.
+pub fn palette_from_tokens(tokens: &ThemeTokens, dark: bool) -> Palette {
+    let fallback = ThemeTokens::fallback(dark);
+    let clean = tokens.sanitized(&fallback);
+    let read = |id: TokenId| -> Color {
+        clean
+            .color(id)
+            .or_else(|| fallback.color(id))
+            .unwrap_or(Color::WHITE)
+    };
+
+    let bg = read(TokenId::Bg);
+    let surface = read(TokenId::Surface);
+    let surface_alt = read(TokenId::SurfaceAlt);
+    let input = read(TokenId::Input);
+    let ground = [bg, surface, surface_alt, input];
+
+    let text = readable_on(read(TokenId::Text), &ground, COMFORTABLE);
+    let muted = readable_on(read(TokenId::Muted), &ground, READABLE);
+    let faint = readable_on(read(TokenId::Faint), &ground, READABLE);
+
+    let brand = read(TokenId::Brand);
+    let on_brand = best_ink(brand);
+    let brand_text = readable_on(brand, &[bg, surface], READABLE);
+
+    let nav_bg = read(TokenId::NavBg);
+    let nav_active = read(TokenId::NavActive);
+    let nav_active_ink = best_ink(nav_active);
+    let nav_inactive = readable_on(read(TokenId::NavInactive), &[nav_bg], READABLE);
+    let icon = readable_on(read(TokenId::Icon), &ground, GRAPHIC);
+
+    // Safety red is the anchor: success is moved away from it, never the
+    // other way round, so a custom theme can't blur "safe" into "danger".
+    let danger = readable_on(read(TokenId::Danger), &[bg, surface], READABLE);
+    let mut success = readable_on(read(TokenId::Success), &[bg, surface], GRAPHIC);
+    if oklab_distance(success, danger) < 0.12 {
+        // A "safe" colour too close to the safety red is rotated a third of
+        // the hue circle away from it (red becomes green) and re-checked.
+        let [l, a, b, _] = danger.to_oklab();
+        let rotated = Color::from_oklab_mapped([
+            l.clamp(0.3, 0.9),
+            -0.5 * a - 0.866 * b,
+            0.866 * a - 0.5 * b,
+            1.0,
+        ]);
+        let rotated = readable_on(rotated, &[bg, surface], GRAPHIC);
+        if oklab_distance(rotated, danger) >= 0.12 {
+            success = rotated;
         }
+    }
+    let on_mint = best_ink(success);
+    let warning = readable_on(read(TokenId::Warning), &[bg, surface], GRAPHIC);
+    let info = readable_on(read(TokenId::Info), &[bg, surface], GRAPHIC);
+
+    let border = read(TokenId::Border);
+    let border_strong = mix(border, text, 0.3);
+    let shadow = if dark {
+        Color::BLACK.alpha(0.5)
     } else {
-        Palette {
-            dark,
-            bg: Color::srgb(0xF3F3F5),
-            surface: Color::srgb(0xFFFFFF),
-            surface_alt: Color::srgb(0xEBEBEF),
-            input: Color::srgb(0xF1F1F4),
-            text: Color::srgb(0x0A0A0C),
-            muted: Color::srgb(0x6E6E76),
-            // Same 4.5:1 floor as the dark theme.
-            faint: Color::srgb(0x6B6B74),
-            brand: Color::srgb(0x0A0A0C),
-            on_brand: Color::srgb(0xFFFFFF),
-            butter: Color::srgb(0xF0D798),
-            on_butter: Color::srgb(0x34270D),
-            coral: Color::srgb(0xD93A31),
-            coral_soft: Color::srgba(0xD93A3114),
-            mint: Color::srgb(0x12A150),
-            mint_soft: Color::srgba(0x12A15014),
-            border: Color::srgba(0x0A0A0C12),
-            border_strong: Color::srgba(0x0A0A0C22),
-            shadow: Color::srgba(0x0A0A0C1A),
-            avatar_fill: Color::srgb(0xE4E6EC),
-            avatar_ink: Color::srgb(0x0A0A0C),
-            lilac: pastels.0,
-            peach: pastels.1,
-            mint_fill: pastels.2,
-            on_pastel: pastels.3,
-        }
+        Color::BLACK.alpha(0.08)
+    };
+    let avatar_fill = surface_alt;
+    let avatar_ink = readable_on(text, &[surface_alt], READABLE);
+
+    Palette {
+        dark,
+        bg,
+        surface,
+        surface_alt,
+        input,
+        text,
+        muted,
+        faint,
+        brand,
+        on_brand,
+        brand_text,
+        butter: warning,
+        on_butter: best_ink(warning),
+        coral: danger,
+        coral_soft: with_alpha(danger, if dark { 0.16 } else { 0.1 }),
+        mint: success,
+        mint_soft: with_alpha(success, if dark { 0.16 } else { 0.1 }),
+        on_mint,
+        warning,
+        warning_soft: with_alpha(warning, if dark { 0.16 } else { 0.1 }),
+        info,
+        info_soft: with_alpha(info, if dark { 0.16 } else { 0.1 }),
+        border,
+        border_strong,
+        shadow,
+        avatar_fill,
+        avatar_ink,
+        lilac: mix(brand, surface, 0.78),
+        peach: mix(warning, surface, 0.78),
+        mint_fill: mix(success, surface, 0.78),
+        on_pastel: text,
+        nav_bg,
+        nav_active,
+        nav_active_ink,
+        nav_inactive,
+        icon,
+        focus: readable_on(brand, &[bg], GRAPHIC),
+        disabled: muted.alpha(0.45),
     }
 }
 
@@ -548,7 +613,7 @@ pub fn icon_button(
             .continuous_corners()
             .role("button")
             .label(label.to_string())
-            .child(rune::icon(glyph, size * 0.46).color(if filled { p.on_brand } else { p.text })),
+            .child(rune::icon(glyph, size * 0.46).color(if filled { p.on_brand } else { p.icon })),
     )
 }
 
@@ -592,11 +657,7 @@ pub fn count_pill(label: impl AsRef<str>, p: &Palette) -> El {
         .center()
         .radius(999.0)
         .fill(p.mint)
-        .child(
-            text(label.as_ref())
-                .font(MICRO)
-                .color(Color::srgb(0x06130A)),
-        )
+        .child(text(label.as_ref()).font(MICRO).color(p.on_mint))
 }
 
 /// A quiet outlined capsule.
@@ -625,7 +686,7 @@ pub fn badge(count: i64, p: &Palette) -> El {
                 count.to_string()
             })
             .font(TextStyle::new(9.5, 700.0).lh(11.0))
-            .color(Color::srgb(0x06130A)),
+            .color(p.on_mint),
         )
 }
 
@@ -693,11 +754,12 @@ pub fn field_code(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
 
 /// The switch track and knob. `key` belongs on the track.
 pub fn toggle(value: bool, key: &str, p: &Palette) -> El {
+    let track = if value { p.mint } else { p.surface_alt };
     let knob = el()
         .w(24.0)
         .h(24.0)
         .radius(999.0)
-        .fill(Color::srgb(0xFFFFFF))
+        .fill(best_ink(track))
         .shadow(3.0, 2.0, p.shadow)
         .offset(if value { 20.0 } else { 0.0 }, 0.0)
         .offset_motion(Spring::SNAPPY);
@@ -707,7 +769,7 @@ pub fn toggle(value: bool, key: &str, p: &Palette) -> El {
         .h(30.0)
         .padding(3.0)
         .radius(999.0)
-        .fill(if value { p.mint } else { p.surface_alt })
+        .fill(track)
         .border(1.0, if value { p.mint } else { p.border_strong })
         .motion(Spring::SNAPPY)
         .center_y()
@@ -868,6 +930,12 @@ pub static ICON_CHEVRON_RIGHT: Icon = Icon {
     name: "ct-chevron-right",
     view: 24.0,
     body: r#"<path d="M9.5 5.5L16 12L9.5 18.5" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static ICON_CHECK: Icon = Icon {
+    name: "ct-check",
+    view: 24.0,
+    body: r#"<path d="M5 12.5L10 17.5L19 7" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 // Radar sweep: a soft filled wedge, rotated by the caller.
