@@ -133,7 +133,7 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
-    let mut digits = row().w_full().gap(8.0);
+    let mut digits = row().w_full().gap(6.0);
     for index in 0..6 {
         digits = digits.child(
             ui::code_box_input(
