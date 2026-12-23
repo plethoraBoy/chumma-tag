@@ -752,20 +752,29 @@ pub fn field_code(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
         .label(label)
 }
 
+/// One digit of a segmented code entry: sized to share a row, and hard-limited
+/// to a single character so one box can never hold a whole code.
+pub const OTP_DIGIT: TextStyle = TextStyle::new(22.0, 700.0).lh(28.0).tracking(0.0);
+
 /// One box of a segmented code entry. Every box is a real text input, so the
 /// platform keyboard, IME and focus behave exactly as in any other field.
 pub fn code_box_input(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
-    text_input(edit, CODE)
+    text_input(edit, OTP_DIGIT)
         .key(key.to_string())
         .placeholder("•", p.faint)
         .color(p.text)
         .h(54.0)
         .grow(1.0)
-        .padding(16.0)
+        // Without this the field's minimum is its content, and six of them
+        // overflow the card.
+        .min_w(0.0)
+        .padding(10.0)
         .radius(14.0)
         .fill(p.input)
         .border(1.0, p.border)
         .label(label)
+        .max_len(1)
+        .input_mode(rune::InputMode::Numeric)
 }
 
 /// The switch track and knob. `key` belongs on the track.

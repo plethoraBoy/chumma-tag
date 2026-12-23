@@ -229,9 +229,12 @@ mod tests {
         }
         rt.click("otp-digit-0");
         rt.frame(1.0 / 60.0);
-        rt.ime(rune::Ime::Commit("1".into()));
+        // A box holds exactly one digit: the rest of a paste or IME commit is
+        // cut, so a single box can never collect a whole code.
+        rt.ime(rune::Ime::Commit("12".into()));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.otp_digits[0].text, "1");
+        assert!(rt.state.otp_digits[1].text.is_empty());
     }
 
     #[test]
