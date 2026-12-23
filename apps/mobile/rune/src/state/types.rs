@@ -89,6 +89,7 @@ pub enum Screen {
     Emergency,
     SecurityCenter,
     Report,
+    ThemeStudio,
     Main,
 }
 

@@ -55,6 +55,7 @@ mod poll;
 mod safety;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod types;
 mod util;
 

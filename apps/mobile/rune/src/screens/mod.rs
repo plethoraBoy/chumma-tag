@@ -14,13 +14,8 @@ use crate::state::{Action, Screen, State, Tab, SWIPE_COMMIT_POINTS};
 use crate::ui::{self, Palette};
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
-    // The login screen keeps its airy light look in every theme, like its design.
-    let dark = if state.screen == Screen::Phone {
-        true
-    } else {
-        state.dark_override.unwrap_or_else(|| cx.system_dark())
-    };
-    let p = ui::palette(dark);
+    let dark = state.theme.is_dark(cx.system_dark());
+    let p = state.palette(dark);
     let [top, right, bottom, left] = cx.safe_area();
     let keyboard = cx.keyboard_inset();
     let content = if state.locked {
@@ -35,6 +30,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             Screen::Emergency => emergency(state, &p),
             Screen::SecurityCenter => security_center(state, &p),
             Screen::Report => report(state, &p),
+            Screen::ThemeStudio => theme_studio(state, &p),
             Screen::Main => match state.open_conversation {
                 Some(_) => chat_thread(state, &p),
                 None => main_tabs(state, &p),
@@ -42,6 +38,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
     };
     col()
+        .key("app-root")
         .w_full()
         .h_full()
         .pt(top)
@@ -174,6 +171,7 @@ mod report;
 mod safety;
 mod security;
 mod shell;
+mod theme_studio;
 
 // Screen entry points and shared helpers, visible across the screens tree.
 use auth::*;
@@ -182,3 +180,4 @@ use report::*;
 use safety::*;
 use security::*;
 use shell::*;
+use theme_studio::*;

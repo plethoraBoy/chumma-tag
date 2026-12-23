@@ -340,20 +340,22 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
         ),
     );
 
-    // Appearance: light and dark, following the system until picked here.
-    let light = !p.dark;
+    // Appearance: the Theme Studio owns the mode, presets and custom themes.
+    let theme_detail = format!(
+        "{} · {}",
+        state.theme.active_name(),
+        state.theme.settings.appearance.label()
+    );
     column = column.child(ui::section_label("Appearance", p)).child(
         ui::group("appearance", p).child(
-            ui::switch_row_detail(
-                "Light theme",
-                "Brighter surfaces for daytime.",
-                light,
-                "theme-light",
+            ui::setting_row(
+                "customize-theme",
+                "Customize theme",
+                Some(&theme_detail),
+                Some(icon(&ui::ICON_CHEVRON_RIGHT, 16.0).color(p.icon)),
                 p,
             )
-            .on_press(move |s: &mut State| {
-                s.dark_override = Some(light);
-            }),
+            .on_press(|s: &mut State| s.open_theme_studio()),
         ),
     );
 
