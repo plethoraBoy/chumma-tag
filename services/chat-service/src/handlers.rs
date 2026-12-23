@@ -14,7 +14,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{
+    validation::{self, ValidationCode, ValidationIssue},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     AttachmentUploadResponse, ConversationListResponse, ConversationStarter,
     ConversationStartersResponse, ConversationSummary, DeviceEnvelope, InternalConversationMembers,
@@ -30,6 +33,31 @@ const ATTACHMENT_BYTES_PER_DAY: i64 = 200 * 1024 * 1024;
 const MESSAGES_PER_MINUTE: i64 = 30;
 const MAX_ENVELOPES_PER_MESSAGE: usize = 20;
 const MAX_CIPHERTEXT_BYTES: usize = 64 * 1024;
+
+/// Opaque ciphertext is still validated as *data*: non-empty, bounded and free
+/// of control characters. Its format is the client crypto layer's business.
+fn validate_ciphertext(raw: &str) -> Result<String, ValidationIssue> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(ValidationIssue::new(
+            ValidationCode::Required,
+            "ciphertext is empty",
+        ));
+    }
+    if value.len() > MAX_CIPHERTEXT_BYTES {
+        return Err(ValidationIssue::new(
+            ValidationCode::PayloadTooLarge,
+            "encrypted message is too large",
+        ));
+    }
+    if value.chars().any(|c| c.is_control()) || validation::text::has_bidi_control(value) {
+        return Err(ValidationIssue::new(
+            ValidationCode::UnsafeUnicode,
+            "ciphertext contains control characters",
+        ));
+    }
+    Ok(value.to_string())
+}
 
 #[derive(Debug, Clone)]
 pub struct Conversation {
@@ -392,13 +420,12 @@ pub async fn send_message_core(
         return Err(ApiError::too_many("you're sending messages too quickly"));
     }
 
-    let text = body.body.clone().unwrap_or_default().trim().to_string();
+    let text = validation::validate_message(body.body.as_deref().unwrap_or_default())?;
     let ciphertext = body
         .ciphertext
         .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .map(str::to_string);
+        .map(validate_ciphertext)
+        .transpose()?;
     if ciphertext.is_some() && !text.is_empty() {
         return Err(ApiError::unprocessable(
             "send either plaintext or ciphertext, not both",
@@ -409,18 +436,15 @@ pub async fn send_message_core(
             "send either per-device envelopes or one ciphertext/plaintext, not both",
         ));
     }
-    if let Some(ciphertext) = &ciphertext {
-        if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
-            return Err(ApiError::unprocessable("encrypted message is too large"));
-        }
-        if !matches!(
+    if ciphertext.is_some()
+        && !matches!(
             body.message_type.as_deref(),
             Some("pre_key") | Some("normal")
-        ) {
-            return Err(ApiError::unprocessable(
-                "encrypted messages need a message_type of pre_key or normal",
-            ));
-        }
+        )
+    {
+        return Err(ApiError::unprocessable(
+            "encrypted messages need a message_type of pre_key or normal",
+        ));
     }
     // Encrypted messages must come from a registered, non-revoked device so
     // recipients can pick the right Olm session to decrypt with.
@@ -575,6 +599,14 @@ async fn store_envelopes(
         if ciphertext.is_empty() || ciphertext.len() > MAX_CIPHERTEXT_BYTES {
             return Err(ApiError::unprocessable("invalid envelope ciphertext"));
         }
+        if ciphertext.chars().any(|c| c.is_control())
+            || validation::text::has_bidi_control(ciphertext)
+        {
+            return Err(ApiError::from(ValidationIssue::new(
+                ValidationCode::UnsafeUnicode,
+                "envelope ciphertext contains control characters",
+            )));
+        }
         if !matches!(envelope.message_type.as_str(), "pre_key" | "normal") {
             return Err(ApiError::unprocessable("invalid envelope message type"));
         }
@@ -620,7 +652,7 @@ pub async fn send_message(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<SendMessageRequest>,
+    ApiJson(body): ApiJson<SendMessageRequest>,
 ) -> ApiResult<Json<Message>> {
     Ok(Json(
         send_message_core(&state, id, user.user_id, body).await?,
@@ -683,7 +715,7 @@ pub async fn mark_read(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<MarkReadRequest>,
+    ApiJson(body): ApiJson<MarkReadRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     mark_read_core(&state, id, user.user_id, body.message_id).await?;
     Ok(Json(json!({ "ok": true })))
@@ -704,7 +736,7 @@ pub async fn upload_attachment(
     State(state): State<AppState>,
     user: AuthUser,
     Path(conversation_id): Path<Uuid>,
-    Json(body): Json<AttachmentBody>,
+    ApiJson(body): ApiJson<AttachmentBody>,
 ) -> ApiResult<Json<AttachmentUploadResponse>> {
     load_conversation(&state.pool, conversation_id, user.user_id).await?;
     if let Some(action) = chummatag_database::safety::active_restriction(
@@ -747,6 +779,11 @@ pub async fn upload_attachment(
         return Err(ApiError::unprocessable(
             "attachment must be between 1 byte and 5 MB",
         ));
+    }
+    if !body.encrypted {
+        // The declared type must match the bytes; encrypted uploads are opaque
+        // by design and are size-checked only.
+        validation::media::validate_image(&body.mime, &bytes, MAX_ATTACHMENT_BYTES)?;
     }
     // Per-user quotas bound disk and bandwidth abuse by a single account.
     let (recent, daily_bytes): (i64, i64) = sqlx::query_as(
@@ -916,7 +953,7 @@ pub async fn starters() -> Json<ConversationStartersResponse> {
 
 pub async fn internal_create_conversation(
     State(state): State<AppState>,
-    Json(body): Json<InternalCreateConversationRequest>,
+    ApiJson(body): ApiJson<InternalCreateConversationRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if body.user_a == body.user_b {
         return Err(ApiError::unprocessable(

@@ -10,7 +10,11 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use chummatag_authentication::{generate_otp, hash_otp, verify_otp as verify_otp_code, AuthUser};
-use chummatag_common::{normalize_phone, ApiError, ApiResult};
+use chummatag_common::{
+    validate_phone,
+    validation::{self, FieldLimits, TextPurpose, ValidationCode, ValidationIssue},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     mask_phone, AuthTokens, DeleteAccountRequest, LogoutRequest, MeResponse, OnboardingState,
     RefreshRequest, RequestOtpRequest, RequestOtpResponse, SessionInfo, SetBirthdateRequest,
@@ -132,9 +136,9 @@ fn auth_tokens(
 pub async fn request_otp(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<RequestOtpRequest>,
+    ApiJson(body): ApiJson<RequestOtpRequest>,
 ) -> ApiResult<Json<RequestOtpResponse>> {
-    let phone = normalize_phone(&body.phone).map_err(ApiError::bad_request)?;
+    let phone = validate_phone(&body.phone, None)?.e164;
     let ip = client_ip(&headers);
 
     // Housekeeping: expired codes are useless; keep a one-day forensic window.
@@ -219,11 +223,26 @@ pub async fn request_otp(
 
 pub async fn verify_otp(
     State(state): State<AppState>,
-    Json(body): Json<VerifyOtpRequest>,
+    ApiJson(body): ApiJson<VerifyOtpRequest>,
 ) -> ApiResult<Json<VerifyOtpResponse>> {
-    let phone = normalize_phone(&body.phone).map_err(ApiError::bad_request)?;
-    if body.code.len() != 6 || !body.code.chars().all(|c| c.is_ascii_digit()) {
-        return Err(ApiError::bad_request("code must be six digits"));
+    let phone = validate_phone(&body.phone, None)?.e164;
+    let code = validation::validate_otp_code(&body.code)?;
+    let device_name = body
+        .device_name
+        .as_deref()
+        .map(|name| {
+            validation::validate_text(name, TextPurpose::DeviceName, FieldLimits::required(1, 80))
+                .map(|validated| validated.value)
+        })
+        .transpose()?;
+    if let Some(platform) = body.platform.as_deref() {
+        if !["android", "ios", "desktop", "test"].contains(&platform) {
+            return Err(ValidationIssue::new(
+                ValidationCode::UnsupportedValue,
+                "platform must be android, ios, desktop or test",
+            )
+            .into());
+        }
     }
 
     let mut tx = state.pool.begin().await?;
@@ -252,7 +271,7 @@ pub async fn verify_otp(
             "code is invalid or has expired; request a new one",
         ));
     };
-    if !verify_otp_code(&state.settings.otp_pepper, &body.code, &code_hash) {
+    if !verify_otp_code(&state.settings.otp_pepper, &code, &code_hash) {
         // Keep the attempt increment: brute force is bounded even across retries.
         tx.commit().await?;
         return Err(ApiError::unauthorized("incorrect code"));
@@ -313,7 +332,7 @@ pub async fn verify_otp(
     )
     .bind(session_id)
     .bind(user_id)
-    .bind(body.device_name.as_deref())
+    .bind(device_name.as_deref())
     .bind(body.platform.as_deref())
     .execute(&mut *tx)
     .await?;
@@ -347,8 +366,9 @@ pub async fn verify_otp(
 
 pub async fn refresh(
     State(state): State<AppState>,
-    Json(body): Json<RefreshRequest>,
+    ApiJson(body): ApiJson<RefreshRequest>,
 ) -> ApiResult<Json<AuthTokens>> {
+    validation::cross::secret_token(&body.refresh_token, 512)?;
     let hash = token_hash(&body.refresh_token);
     let mut tx = state.pool.begin().await?;
 
@@ -440,8 +460,11 @@ pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json
 pub async fn logout(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<LogoutRequest>,
+    ApiJson(body): ApiJson<LogoutRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if let Some(refresh) = &body.refresh_token {
+        validation::cross::secret_token(refresh, 512)?;
+    }
     let mut tx = state.pool.begin().await?;
     let revoked: Vec<Uuid> = if body.all_sessions {
         sqlx::query_scalar(
@@ -497,7 +520,7 @@ pub fn age_years(birthdate: NaiveDate, today: NaiveDate) -> i32 {
 pub async fn set_birthdate(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<SetBirthdateRequest>,
+    ApiJson(body): ApiJson<SetBirthdateRequest>,
 ) -> ApiResult<Json<MeResponse>> {
     let today = Utc::now().date_naive();
     if body.birthdate > today {
@@ -796,7 +819,7 @@ pub fn spawn_deletion_worker(state: AppState) {
 pub async fn delete_account(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<DeleteAccountRequest>,
+    ApiJson(body): ApiJson<DeleteAccountRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if body.confirmation != "DELETE" {
         return Err(ApiError::bad_request(
@@ -919,6 +942,8 @@ pub async fn deletion_status(
     if token.is_empty() {
         return Err(ApiError::unauthorized("deletion status token required"));
     }
+    validation::cross::secret_token(token, 512)
+        .map_err(|_| ApiError::unauthorized("deletion status token is malformed"))?;
     let row: Option<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
         "SELECT state, requested_at, completed_at FROM identity.deletion_jobs
          WHERE id = $1 AND status_token_hash = $2",
@@ -976,11 +1001,19 @@ pub async fn internal_user_status(
 pub async fn internal_set_status(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(body): Json<chummatag_contracts::InternalSetStatusRequest>,
+    ApiJson(body): ApiJson<chummatag_contracts::InternalSetStatusRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !["active", "restricted", "suspended", "banned"].contains(&body.status.as_str()) {
         return Err(ApiError::unprocessable("invalid account status"));
     }
+    let reason = body
+        .reason
+        .as_deref()
+        .map(|reason| {
+            validation::validate_text(reason, TextPurpose::AdminNote, FieldLimits::optional(500))
+                .map(|validated| validated.value)
+        })
+        .transpose()?;
     let mut tx = state.pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE identity.users SET status = $2, updated_at = now()
@@ -1006,7 +1039,7 @@ pub async fn internal_set_status(
     tracing::warn!(
         user_id = %id,
         status = %body.status,
-        reason = body.reason.as_deref().unwrap_or(""),
+        reason = reason.as_deref().unwrap_or(""),
         "account status changed by admin"
     );
     Ok(Json(json!({ "ok": true, "status": body.status })))

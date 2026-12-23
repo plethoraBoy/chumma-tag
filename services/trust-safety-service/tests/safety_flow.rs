@@ -108,7 +108,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
     let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(BlockRequest { user_id: b }),
+        chummatag_common::ApiJson(BlockRequest { user_id: b }),
     )
     .await
     .unwrap();
@@ -137,7 +137,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
     let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(BlockRequest { user_id: b }),
+        chummatag_common::ApiJson(BlockRequest { user_id: b }),
     )
     .await
     .unwrap();
@@ -167,7 +167,7 @@ async fn block_is_symmetric_listed_and_closes_connections() {
     let err = block(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(BlockRequest { user_id: a }),
+        chummatag_common::ApiJson(BlockRequest { user_id: a }),
     )
     .await
     .unwrap_err();
@@ -186,7 +186,7 @@ async fn report_is_queued_and_resolution_applies_restriction() {
     let acknowledged = report(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(ReportRequest {
+        chummatag_common::ApiJson(ReportRequest {
             target_user_id: b,
             category: ReportCategory::Harassment,
             details: Some("sending threats".into()),
@@ -245,7 +245,7 @@ async fn report_is_queued_and_resolution_applies_restriction() {
     let resolved = internal_resolve_report(
         axum::extract::State(state.clone()),
         axum::extract::Path(acknowledged.report_id),
-        axum::Json(ResolveReportAdminRequest {
+        chummatag_common::ApiJson(ResolveReportAdminRequest {
             resolver_id: admin,
             resolution: "action_taken".into(),
             notes: Some("confirmed harassment".into()),
@@ -283,7 +283,7 @@ async fn report_is_queued_and_resolution_applies_restriction() {
     let err = internal_resolve_report(
         axum::extract::State(state.clone()),
         axum::extract::Path(acknowledged.report_id),
-        axum::Json(ResolveReportAdminRequest {
+        chummatag_common::ApiJson(ResolveReportAdminRequest {
             resolver_id: admin,
             resolution: "dismissed".into(),
             notes: None,
@@ -307,7 +307,7 @@ async fn accepted_appeal_revokes_the_restriction() {
 
     let restriction = internal_create_restriction(
         axum::extract::State(state.clone()),
-        axum::Json(CreateRestrictionAdminRequest {
+        chummatag_common::ApiJson(CreateRestrictionAdminRequest {
             created_by: admin,
             user_id,
             action: "restrict_messaging".into(),
@@ -322,7 +322,7 @@ async fn accepted_appeal_revokes_the_restriction() {
     let appeal_body = appeal(
         axum::extract::State(state.clone()),
         auth(user_id),
-        axum::Json(AppealRequest {
+        chummatag_common::ApiJson(AppealRequest {
             restriction_id: restriction.id,
             explanation: "It was a misunderstanding, sorry.".into(),
         }),
@@ -336,7 +336,7 @@ async fn accepted_appeal_revokes_the_restriction() {
     let err = appeal(
         axum::extract::State(state.clone()),
         auth(user_id),
-        axum::Json(AppealRequest {
+        chummatag_common::ApiJson(AppealRequest {
             restriction_id: restriction.id,
             explanation: "again".into(),
         }),
@@ -348,7 +348,7 @@ async fn accepted_appeal_revokes_the_restriction() {
     let _ = internal_resolve_appeal(
         axum::extract::State(state.clone()),
         axum::extract::Path(appeal_id),
-        axum::Json(ResolveAppealAdminRequest {
+        chummatag_common::ApiJson(ResolveAppealAdminRequest {
             resolver_id: admin,
             status: "accepted".into(),
         }),
@@ -389,7 +389,7 @@ async fn safety_settings_round_trip() {
     let updated = update_settings(
         axum::extract::State(state.clone()),
         auth(user_id),
-        axum::Json(UpdateSafetySettingsRequest {
+        chummatag_common::ApiJson(UpdateSafetySettingsRequest {
             require_mutual_interests: Some(true),
             paused_matching: Some(true),
         }),
@@ -403,7 +403,7 @@ async fn safety_settings_round_trip() {
     let partial = update_settings(
         axum::extract::State(state.clone()),
         auth(user_id),
-        axum::Json(UpdateSafetySettingsRequest {
+        chummatag_common::ApiJson(UpdateSafetySettingsRequest {
             require_mutual_interests: None,
             paused_matching: Some(false),
         }),
@@ -416,7 +416,7 @@ async fn safety_settings_round_trip() {
     let empty = update_settings(
         axum::extract::State(state.clone()),
         auth(user_id),
-        axum::Json(UpdateSafetySettingsRequest {
+        chummatag_common::ApiJson(UpdateSafetySettingsRequest {
             require_mutual_interests: None,
             paused_matching: None,
         }),
@@ -439,14 +439,14 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let _ = block(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(BlockRequest { user_id: b }),
+        chummatag_common::ApiJson(BlockRequest { user_id: b }),
     )
     .await
     .unwrap();
     let _ = report(
         axum::extract::State(state.clone()),
         auth(b),
-        axum::Json(ReportRequest {
+        chummatag_common::ApiJson(ReportRequest {
             target_user_id: a,
             category: ReportCategory::Spam,
             details: None,
@@ -457,7 +457,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     .unwrap();
     let restriction = internal_create_restriction(
         axum::extract::State(state.clone()),
-        axum::Json(CreateRestrictionAdminRequest {
+        chummatag_common::ApiJson(CreateRestrictionAdminRequest {
             created_by: admin,
             user_id: b,
             action: "warn".into(),
@@ -471,7 +471,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let _ = appeal(
         axum::extract::State(state.clone()),
         auth(b),
-        axum::Json(AppealRequest {
+        chummatag_common::ApiJson(AppealRequest {
             restriction_id: restriction.id,
             explanation: "please".into(),
         }),
@@ -481,7 +481,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let _ = update_settings(
         axum::extract::State(state.clone()),
         auth(b),
-        axum::Json(UpdateSafetySettingsRequest {
+        chummatag_common::ApiJson(UpdateSafetySettingsRequest {
             require_mutual_interests: None,
             paused_matching: Some(true),
         }),
@@ -491,7 +491,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let _ = add_trusted_contact(
         axum::extract::State(state.clone()),
         auth(b),
-        axum::Json(AddTrustedContactRequest {
+        chummatag_common::ApiJson(AddTrustedContactRequest {
             name: "Mum".into(),
             phone: "+91 90000 00001".into(),
         }),
@@ -501,7 +501,7 @@ async fn purge_removes_all_safety_data_for_a_user() {
     let _ = start_checkin(
         axum::extract::State(state.clone()),
         auth(b),
-        axum::Json(StartCheckInRequest {
+        chummatag_common::ApiJson(StartCheckInRequest {
             conversation_id: Uuid::new_v4(),
             duration_minutes: 30,
             note: None,
@@ -554,7 +554,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
         let added = add_trusted_contact(
             axum::extract::State(state.clone()),
             auth(owner),
-            axum::Json(AddTrustedContactRequest {
+            chummatag_common::ApiJson(AddTrustedContactRequest {
                 name: format!("Contact {n}"),
                 phone: format!("+91 90000 0000{n}"),
             }),
@@ -567,7 +567,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
     let over = add_trusted_contact(
         axum::extract::State(state.clone()),
         auth(owner),
-        axum::Json(AddTrustedContactRequest {
+        chummatag_common::ApiJson(AddTrustedContactRequest {
             name: "Extra".into(),
             phone: "+91 90000 00009".into(),
         }),
@@ -619,7 +619,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
     let checkin = start_checkin(
         axum::extract::State(state.clone()),
         auth(owner),
-        axum::Json(StartCheckInRequest {
+        chummatag_common::ApiJson(StartCheckInRequest {
             conversation_id: conversation,
             duration_minutes: 30,
             note: Some("Coffee with Sam".into()),
@@ -633,7 +633,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
     let duplicate = start_checkin(
         axum::extract::State(state.clone()),
         auth(owner),
-        axum::Json(StartCheckInRequest {
+        chummatag_common::ApiJson(StartCheckInRequest {
             conversation_id: conversation,
             duration_minutes: 30,
             note: None,
@@ -653,7 +653,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
         axum::extract::State(state.clone()),
         auth(stranger),
         axum::extract::Path(checkin.id),
-        axum::Json(ResolveCheckInRequest {
+        chummatag_common::ApiJson(ResolveCheckInRequest {
             status: "safe".into(),
         }),
     )
@@ -670,7 +670,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
         axum::extract::State(state.clone()),
         auth(owner),
         axum::extract::Path(checkin.id),
-        axum::Json(ResolveCheckInRequest {
+        chummatag_common::ApiJson(ResolveCheckInRequest {
             status: "safe".into(),
         }),
     )
@@ -692,7 +692,7 @@ async fn trusted_contacts_and_checkins_are_persisted_and_owner_scoped() {
         axum::extract::State(state.clone()),
         auth(owner),
         axum::extract::Path(checkin.id),
-        axum::Json(ResolveCheckInRequest {
+        chummatag_common::ApiJson(ResolveCheckInRequest {
             status: "safe".into(),
         }),
     )
@@ -726,7 +726,7 @@ async fn a_report_conversation_must_include_the_reporter_and_target() {
             report(
                 axum::extract::State(state),
                 auth(reporter),
-                axum::Json(ReportRequest {
+                chummatag_common::ApiJson(ReportRequest {
                     target_user_id: target,
                     category: ReportCategory::Harassment,
                     details: None,
@@ -752,7 +752,7 @@ async fn a_report_conversation_must_include_the_reporter_and_target() {
     let unknown = report(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(ReportRequest {
+        chummatag_common::ApiJson(ReportRequest {
             target_user_id: b,
             category: ReportCategory::Spam,
             details: None,
@@ -777,7 +777,7 @@ async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
     let report_id = report(
         axum::extract::State(state.clone()),
         auth(a),
-        axum::Json(ReportRequest {
+        chummatag_common::ApiJson(ReportRequest {
             target_user_id: b,
             category: ReportCategory::Harassment,
             details: Some("threats".into()),
@@ -800,7 +800,7 @@ async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(report_id),
-        axum::Json(body("text/plain", false)),
+        chummatag_common::ApiJson(body("text/plain", false)),
     )
     .await
     .unwrap_err();
@@ -809,7 +809,7 @@ async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
         axum::extract::State(state.clone()),
         auth(b),
         axum::extract::Path(report_id),
-        axum::Json(body("text/plain", true)),
+        chummatag_common::ApiJson(body("text/plain", true)),
     )
     .await
     .unwrap_err();
@@ -818,7 +818,7 @@ async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(report_id),
-        axum::Json(body("application/pdf", true)),
+        chummatag_common::ApiJson(body("application/pdf", true)),
     )
     .await
     .unwrap_err();
@@ -828,7 +828,7 @@ async fn evidence_is_consented_owned_and_moderator_access_is_logged() {
         axum::extract::State(state.clone()),
         auth(a),
         axum::extract::Path(report_id),
-        axum::Json(body("text/plain", true)),
+        chummatag_common::ApiJson(body("text/plain", true)),
     )
     .await
     .unwrap()

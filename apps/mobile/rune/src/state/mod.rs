@@ -66,4 +66,4 @@ use util::*;
 pub use core::State;
 pub use poll::poll;
 pub use types::{Action, DownloadItem, PendingSkip, PersistResult, Screen, Session, Tab};
-pub use util::api_error_message;
+pub use util::{api_error_message, is_http_url};

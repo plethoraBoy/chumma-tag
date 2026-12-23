@@ -2,31 +2,33 @@ use super::apply::*;
 use super::*;
 
 #[test]
-fn onboarding_routing_prefers_birthdate_then_profile_then_interests() {
+fn onboarding_routing_is_profile_then_interests_then_birthdate() {
     let mut state = State::default();
     state.session = Some(Session::default());
-    state.onboarding = Onboarding {
-        needs_birthdate: true,
-        ..Onboarding::default()
-    };
-    state.route_after_onboarding();
-    assert_eq!(state.screen, Screen::Birthdate);
-
+    // Everything is missing: the first run starts with the name.
     state.onboarding = Onboarding {
         needs_profile: true,
+        needs_interests: true,
+        needs_birthdate: true,
+        needs_preferences: true,
         ..Onboarding::default()
     };
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::ProfileSetup);
 
-    state.onboarding = Onboarding {
-        needs_interests: true,
-        ..Onboarding::default()
-    };
+    state.onboarding.needs_profile = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Interests);
 
-    state.onboarding = Onboarding::default();
+    state.onboarding.needs_interests = false;
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Birthdate);
+
+    state.onboarding.needs_birthdate = false;
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Preferences);
+
+    state.onboarding.needs_preferences = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Main);
 }
@@ -902,4 +904,58 @@ fn theme_preferences_survive_sign_out_and_account_switching() {
     state.reset_device_identity();
     assert_eq!(state.theme.settings.active, "ocean");
     assert_eq!(state.theme.settings.appearance, AppearanceMode::Dark);
+}
+
+#[test]
+fn an_inverted_age_range_is_rejected_instead_of_swapped() {
+    let mut state = signed_in();
+    state.age_min = TextEdit::new("40");
+    state.age_max = TextEdit::new("25");
+    state.save_age_range();
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("minimum"),
+        "the mismatch is explained: {:?}",
+        state.error
+    );
+    assert_eq!(state.age_min.text, "40", "input is never silently changed");
+    assert_eq!(state.age_max.text, "25", "input is never silently changed");
+}
+
+#[test]
+fn passcode_setup_requires_digits_and_a_matching_confirmation() {
+    let mut state = signed_in();
+    state.setting_passcode = true;
+
+    state.passcode_input = TextEdit::new("12ab");
+    state.passcode_confirm = TextEdit::new("12ab");
+    state.save_passcode();
+    assert!(state.passcode.is_none(), "letters are not a passcode");
+
+    state.passcode_input = TextEdit::new("1234");
+    state.passcode_confirm = TextEdit::new("1235");
+    state.save_passcode();
+    assert!(state.passcode.is_none(), "mismatched confirmation");
+    assert!(state.lock_error.is_some());
+
+    state.passcode_confirm = TextEdit::new("1234");
+    state.save_passcode();
+    assert_eq!(state.passcode.as_deref(), Some("1234"));
+}
+
+#[test]
+fn a_trusted_contact_needs_a_real_name_and_phone() {
+    let mut state = signed_in();
+    state.trusted_name = TextEdit::new("Mum");
+    state.trusted_phone = TextEdit::new("not a phone");
+    state.add_trusted_contact();
+    assert!(state.flash.as_deref().unwrap_or_default().contains("Phone"));
+
+    state.trusted_name = TextEdit::new("+1 555 010 9999");
+    state.trusted_phone = TextEdit::new("+91 90000 00001");
+    state.add_trusted_contact();
+    assert!(state.flash.as_deref().unwrap_or_default().contains("Name"));
 }

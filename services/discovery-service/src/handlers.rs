@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{epoch_minute, ApiError, ApiResult};
+use chummatag_common::{epoch_minute, ApiError, ApiJson, ApiResult};
 use chummatag_contracts::{
     CrossedPathsResponse, DiscoverySession, DiscoverySessionStatus, EncounterCard,
     EncounterReportStatus, ReportEncounterRequest, ReportEncounterResponse, RotateTokenResponse,
@@ -178,7 +178,7 @@ async fn require_adult(state: &AppState, user_id: Uuid) -> ApiResult<()> {
 pub async fn start_session(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<StartSessionRequest>,
+    ApiJson(body): ApiJson<StartSessionRequest>,
 ) -> ApiResult<Json<DiscoverySession>> {
     require_adult(&state, user.user_id).await?;
     if let Some(action) = chummatag_database::safety::active_restriction(
@@ -193,10 +193,15 @@ pub async fn start_session(
             "your account is currently restricted from discovery",
         ));
     }
-    let minutes = body
-        .duration_minutes
-        .unwrap_or(60)
-        .clamp(MIN_DURATION_MINUTES, MAX_DURATION_MINUTES);
+    let minutes = match body.duration_minutes {
+        Some(minutes) if !(MIN_DURATION_MINUTES..=MAX_DURATION_MINUTES).contains(&minutes) => {
+            return Err(ApiError::unprocessable(format!(
+                "a session lasts {MIN_DURATION_MINUTES} to {MAX_DURATION_MINUTES} minutes"
+            )))
+        }
+        Some(minutes) => minutes,
+        None => 60,
+    };
 
     if let Some(session) = live_session(&state, user.user_id).await? {
         let epoch = epoch_minute(Utc::now());
@@ -498,11 +503,18 @@ async fn build_card(
 pub async fn report_encounter(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<ReportEncounterRequest>,
+    ApiJson(body): ApiJson<ReportEncounterRequest>,
 ) -> ApiResult<Json<ReportEncounterResponse>> {
     let ignored = EncounterReportStatus::Ignored;
     if !valid_token_shape(&body.peer_token) {
         return Err(ApiError::bad_request("malformed encounter token"));
+    }
+    if let Some(rssi) = body.rssi {
+        if !(-120..=0).contains(&rssi) {
+            return Err(ApiError::unprocessable(
+                "rssi must be a signal strength between -120 and 0 dBm",
+            ));
+        }
     }
     let my_session = live_session(&state, user.user_id)
         .await?

@@ -107,7 +107,7 @@ async fn notify_is_idempotent_and_pushes_to_active_devices() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "android".into(),
             token: "device-token-1".into(),
             device_name: Some("Pixel".into()),
@@ -120,7 +120,7 @@ async fn notify_is_idempotent_and_pushes_to_active_devices() {
         let _ = internal_notify(
             axum::extract::State(state.clone()),
             headers(Some("event-1")),
-            axum::Json(notify_body(user, "match")),
+            chummatag_common::ApiJson(notify_body(user, "match")),
         )
         .await
         .unwrap();
@@ -159,7 +159,7 @@ async fn preferences_suppress_push_but_keep_the_inbox_entry() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "android".into(),
             token: "device-token-2".into(),
             device_name: None,
@@ -170,7 +170,7 @@ async fn preferences_suppress_push_but_keep_the_inbox_entry() {
     let _ = update_preferences(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(UpdateNotificationPreferencesRequest {
+        chummatag_common::ApiJson(UpdateNotificationPreferencesRequest {
             matches: Some(false),
             messages: None,
             safety: None,
@@ -183,7 +183,7 @@ async fn preferences_suppress_push_but_keep_the_inbox_entry() {
     let response = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-2")),
-        axum::Json(notify_body(user, "match")),
+        chummatag_common::ApiJson(notify_body(user, "match")),
     )
     .await
     .unwrap()
@@ -216,7 +216,7 @@ async fn inbox_read_state_and_device_revocation() {
     let device = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "android".into(),
             token: "device-token-3".into(),
             device_name: None,
@@ -230,7 +230,7 @@ async fn inbox_read_state_and_device_revocation() {
     let first = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-3a")),
-        axum::Json(notify_body(user, "message")),
+        chummatag_common::ApiJson(notify_body(user, "message")),
     )
     .await
     .unwrap()
@@ -238,7 +238,7 @@ async fn inbox_read_state_and_device_revocation() {
     let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-3b")),
-        axum::Json(notify_body(user, "safety")),
+        chummatag_common::ApiJson(notify_body(user, "safety")),
     )
     .await
     .unwrap();
@@ -287,7 +287,7 @@ async fn inbox_read_state_and_device_revocation() {
     let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-3c")),
-        axum::Json(notify_body(user, "social")),
+        chummatag_common::ApiJson(notify_body(user, "social")),
     )
     .await
     .unwrap();
@@ -305,7 +305,7 @@ async fn unknown_kind_is_rejected() {
     let err = internal_notify(
         axum::extract::State(state.clone()),
         headers(None),
-        axum::Json(notify_body(Uuid::new_v4(), "marketing")),
+        chummatag_common::ApiJson(notify_body(Uuid::new_v4(), "marketing")),
     )
     .await
     .unwrap_err();
@@ -322,7 +322,7 @@ async fn purge_removes_tokens_inbox_preferences_and_events() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "test".into(),
             token: "device-token-4".into(),
             device_name: None,
@@ -333,7 +333,7 @@ async fn purge_removes_tokens_inbox_preferences_and_events() {
     let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(Some("event-4")),
-        axum::Json(notify_body(user, "match")),
+        chummatag_common::ApiJson(notify_body(user, "match")),
     )
     .await
     .unwrap();
@@ -382,7 +382,7 @@ async fn retryable_push_failures_back_off_before_retrying() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "android".into(),
             token: "t-retry".into(),
             device_name: None,
@@ -393,7 +393,7 @@ async fn retryable_push_failures_back_off_before_retrying() {
     let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(None),
-        axum::Json(notify_body(user, "match")),
+        chummatag_common::ApiJson(notify_body(user, "match")),
     )
     .await
     .unwrap();
@@ -431,7 +431,7 @@ async fn unregistered_push_tokens_are_revoked_and_the_event_closes() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(user),
-        axum::Json(RegisterDeviceRequest {
+        chummatag_common::ApiJson(RegisterDeviceRequest {
             platform: "android".into(),
             token: "t-dead".into(),
             device_name: None,
@@ -442,7 +442,7 @@ async fn unregistered_push_tokens_are_revoked_and_the_event_closes() {
     let _ = internal_notify(
         axum::extract::State(state.clone()),
         headers(None),
-        axum::Json(notify_body(user, "match")),
+        chummatag_common::ApiJson(notify_body(user, "match")),
     )
     .await
     .unwrap();

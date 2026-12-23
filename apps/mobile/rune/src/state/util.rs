@@ -1,5 +1,24 @@
 use super::*;
 
+/// True for an `http://` or `https://` URL with a non-empty host. Used for the
+/// developer-configurable API server, the one free-form URL in the client.
+pub fn is_http_url(raw: &str) -> bool {
+    let value = raw.trim();
+    let lower = value.to_ascii_lowercase();
+    let rest = if let Some(rest) = lower.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        rest
+    } else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty()
+        && !host.contains(' ')
+        && !host.chars().any(char::is_control)
+        && !value.chars().any(char::is_control)
+}
+
 /// Turn an API error body into a user-facing line (used by screens for
 /// inline validation too).
 pub fn api_error_message(body: &Value) -> Option<String> {

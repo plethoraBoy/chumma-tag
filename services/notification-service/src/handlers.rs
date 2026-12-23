@@ -9,7 +9,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{
+    validation::{self, FieldLimits, TextPurpose},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     InternalNotifyRequest, NotificationItem, NotificationListResponse, NotificationPreferences,
     RegisterDeviceRequest, UpdateNotificationPreferencesRequest,
@@ -129,15 +132,26 @@ pub async fn read_all(
 pub async fn register_device(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<RegisterDeviceRequest>,
+    ApiJson(body): ApiJson<RegisterDeviceRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !["android", "ios", "desktop", "test"].contains(&body.platform.as_str()) {
         return Err(ApiError::unprocessable("unknown platform"));
     }
     let token = body.token.trim();
-    if token.is_empty() || token.len() > 4096 {
+    if token.is_empty()
+        || token.len() > 4096
+        || token.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err(ApiError::unprocessable("invalid device token"));
     }
+    let device_name = body
+        .device_name
+        .as_deref()
+        .map(|name| {
+            validation::validate_text(name, TextPurpose::DeviceName, FieldLimits::required(1, 80))
+                .map(|validated| validated.value)
+        })
+        .transpose()?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO notifications.device_tokens (id, user_id, platform, token, device_name)
          VALUES ($1, $2, $3, $4, $5)
@@ -153,7 +167,7 @@ pub async fn register_device(
     .bind(user.user_id)
     .bind(&body.platform)
     .bind(token)
-    .bind(body.device_name.as_deref())
+    .bind(device_name.as_deref())
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(json!({ "id": id })))
@@ -217,7 +231,7 @@ pub async fn get_preferences(
 pub async fn update_preferences(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<UpdateNotificationPreferencesRequest>,
+    ApiJson(body): ApiJson<UpdateNotificationPreferencesRequest>,
 ) -> ApiResult<Json<NotificationPreferences>> {
     if body.matches.is_none()
         && body.messages.is_none()
@@ -260,19 +274,29 @@ pub async fn update_preferences(
 pub async fn internal_notify(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<InternalNotifyRequest>,
+    ApiJson(body): ApiJson<InternalNotifyRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !NOTIFY_KINDS.contains(&body.kind.as_str()) {
         return Err(ApiError::unprocessable("unknown notification kind"));
     }
-    if body.title.trim().is_empty() || body.body.trim().is_empty() {
-        return Err(ApiError::unprocessable("title and body are required"));
-    }
+    let title = validation::validate_text(
+        &body.title,
+        TextPurpose::Generic,
+        FieldLimits::required(1, 200),
+    )?
+    .value;
+    let notification_body = validation::validate_text(
+        &body.body,
+        TextPurpose::Generic,
+        FieldLimits::multiline(1, 2000),
+    )?
+    .value;
     let key = headers
         .get("x-idempotency-key")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|key| !key.is_empty() && key.len() <= 200);
+        .filter(|key| !key.is_empty() && key.len() <= 200)
+        .filter(|key| !key.chars().any(char::is_control));
 
     let mut tx = state.pool.begin().await?;
     let id: Option<Uuid> = sqlx::query_scalar(
@@ -285,8 +309,8 @@ pub async fn internal_notify(
     .bind(Uuid::now_v7())
     .bind(body.user_id)
     .bind(&body.kind)
-    .bind(body.title.trim())
-    .bind(body.body.trim())
+    .bind(&title)
+    .bind(&notification_body)
     .bind(&body.data)
     .bind(key)
     .fetch_optional(&mut *tx)

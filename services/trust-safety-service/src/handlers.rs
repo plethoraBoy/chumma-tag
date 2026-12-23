@@ -13,7 +13,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{
+    validation::{self, FieldLimits, TextPurpose},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     AddTrustedContactRequest, AppealListResponse, AppealRequest, AppealView, BlockCheckResponse,
     BlockRequest, BlockedUser, BlockedUsersResponse, CreateRestrictionAdminRequest,
@@ -152,7 +155,7 @@ const APPEAL_SELECT: &str =
 pub async fn block(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<BlockRequest>,
+    ApiJson(body): ApiJson<BlockRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if body.user_id == user.user_id {
         return Err(ApiError::unprocessable("you can't block yourself"));
@@ -227,7 +230,7 @@ pub async fn list_blocks(
 pub async fn report(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<ReportRequest>,
+    ApiJson(body): ApiJson<ReportRequest>,
 ) -> ApiResult<Json<ReportAcknowledged>> {
     if body.target_user_id == user.user_id {
         return Err(ApiError::unprocessable("you can't report yourself"));
@@ -241,13 +244,19 @@ pub async fn report(
         None | Some("deleted") => return Err(ApiError::not_found("user not found")),
         _ => {}
     }
-    if let Some(details) = &body.details {
-        if details.chars().count() > 2000 {
-            return Err(ApiError::unprocessable(
-                "details are too long (2000 characters max)",
-            ));
-        }
-    }
+    let details = body
+        .details
+        .as_deref()
+        .map(|details| {
+            validation::validate_text(
+                details,
+                TextPurpose::ReportDetails,
+                FieldLimits::optional_multiline(2000),
+            )
+            .map(|validated| validated.value)
+        })
+        .transpose()?
+        .filter(|details| !details.is_empty());
     // A conversation id on a report must belong to the reporter and the
     // reported person; otherwise a client could attach someone else's chat to
     // the moderation queue. The chat service is the authority on membership.
@@ -296,12 +305,7 @@ pub async fn report(
     .bind(body.target_user_id)
     .bind(body.conversation_id)
     .bind(body.category.as_str())
-    .bind(
-        body.details
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty()),
-    )
+    .bind(details.as_deref())
     .bind(severity.as_str())
     .execute(&state.pool)
     .await?;
@@ -351,7 +355,7 @@ pub async fn submit_evidence(
     State(state): State<AppState>,
     user: AuthUser,
     Path(report_id): Path<Uuid>,
-    Json(body): Json<EvidenceSubmitRequest>,
+    ApiJson(body): ApiJson<EvidenceSubmitRequest>,
 ) -> ApiResult<Json<EvidenceSubmitted>> {
     if !body.consent_shared {
         return Err(ApiError::unprocessable(
@@ -382,11 +386,9 @@ pub async fn submit_evidence(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(body.data_base64.trim())
         .map_err(|_| ApiError::bad_request("data_base64 is not valid base64"))?;
-    if bytes.is_empty() || bytes.len() > MAX_EVIDENCE_BYTES {
-        return Err(ApiError::unprocessable(
-            "evidence must be between 1 byte and 10 MB",
-        ));
-    }
+    // The declared type must match the bytes: an image must really be one, and
+    // text evidence must be valid UTF-8 rather than an arbitrary binary blob.
+    validation::media::validate_evidence(&body.mime, &bytes, MAX_EVIDENCE_BYTES)?;
     let sha256 = hex::encode({
         use sha2::{Digest, Sha256};
         Sha256::digest(&bytes)
@@ -465,7 +467,7 @@ pub async fn get_settings(
 pub async fn update_settings(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<UpdateSafetySettingsRequest>,
+    ApiJson(body): ApiJson<UpdateSafetySettingsRequest>,
 ) -> ApiResult<Json<SafetySettings>> {
     if body.require_mutual_interests.is_none() && body.paused_matching.is_none() {
         return Err(ApiError::unprocessable("nothing to update"));
@@ -542,24 +544,10 @@ pub async fn list_trusted_contacts(
 pub async fn add_trusted_contact(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<AddTrustedContactRequest>,
+    ApiJson(body): ApiJson<AddTrustedContactRequest>,
 ) -> ApiResult<Json<TrustedContactsResponse>> {
-    let name = body.name.trim();
-    let phone = body.phone.trim();
-    if name.is_empty() || name.chars().count() > 80 {
-        return Err(ApiError::unprocessable(
-            "a trusted contact needs a name of 1 to 80 characters",
-        ));
-    }
-    let phone_ok = (6..=24).contains(&phone.chars().count())
-        && phone
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '+' | ' ' | '-' | '(' | ')'));
-    if !phone_ok {
-        return Err(ApiError::unprocessable(
-            "enter a phone number with 6 to 24 digits",
-        ));
-    }
+    let name = validation::validate_person_name(&body.name, 80)?;
+    let phone = validation::phone::parse_contact_phone(&body.phone)?;
     let mut tx = state.pool.begin().await?;
     // Serialize per user so two requests cannot both pass the cap check.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
@@ -582,8 +570,8 @@ pub async fn add_trusted_contact(
     )
     .bind(Uuid::new_v4())
     .bind(user.user_id)
-    .bind(name)
-    .bind(phone)
+    .bind(&name)
+    .bind(&phone)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -650,7 +638,7 @@ pub async fn list_checkins(
 pub async fn start_checkin(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<StartCheckInRequest>,
+    ApiJson(body): ApiJson<StartCheckInRequest>,
 ) -> ApiResult<Json<SafetyCheckIn>> {
     if !(MIN_CHECKIN_MINUTES..=MAX_CHECKIN_MINUTES).contains(&body.duration_minutes) {
         return Err(ApiError::unprocessable(
@@ -660,11 +648,16 @@ pub async fn start_checkin(
     let note = body
         .note
         .as_deref()
-        .map(str::trim)
+        .map(|note| {
+            validation::validate_text(
+                note,
+                TextPurpose::Generic,
+                FieldLimits::optional_multiline(500),
+            )
+            .map(|validated| validated.value)
+        })
+        .transpose()?
         .filter(|note| !note.is_empty());
-    if note.is_some_and(|note| note.chars().count() > 500) {
-        return Err(ApiError::unprocessable("the check-in note is too long"));
-    }
     let row: Option<CheckInRow> = sqlx::query_as(&format!(
         "INSERT INTO trust_safety.safety_checkins
             (id, user_id, conversation_id, note, expected_by)
@@ -675,7 +668,7 @@ pub async fn start_checkin(
     .bind(Uuid::new_v4())
     .bind(user.user_id)
     .bind(body.conversation_id)
-    .bind(note)
+    .bind(note.as_deref())
     .bind(body.duration_minutes)
     .fetch_optional(&state.pool)
     .await?;
@@ -688,7 +681,7 @@ pub async fn resolve_checkin(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<ResolveCheckInRequest>,
+    ApiJson(body): ApiJson<ResolveCheckInRequest>,
 ) -> ApiResult<Json<SafetyCheckIn>> {
     if body.status != "safe" && body.status != "cancelled" {
         return Err(ApiError::unprocessable(
@@ -749,14 +742,14 @@ pub async fn my_appeals(
 pub async fn appeal(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<AppealRequest>,
+    ApiJson(body): ApiJson<AppealRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let explanation = body.explanation.trim();
-    if explanation.is_empty() || explanation.chars().count() > 4000 {
-        return Err(ApiError::unprocessable(
-            "explanation must be between 1 and 4000 characters",
-        ));
-    }
+    let explanation = validation::validate_text(
+        &body.explanation,
+        TextPurpose::AppealExplanation,
+        FieldLimits::multiline(1, 4000),
+    )?
+    .value;
     let owner: Option<Uuid> = sqlx::query_scalar(&format!(
         "SELECT user_id FROM trust_safety.restrictions
          WHERE id = $1 AND {ACTIVE_RESTRICTION}"
@@ -787,7 +780,7 @@ pub async fn appeal(
     .bind(id)
     .bind(body.restriction_id)
     .bind(user.user_id)
-    .bind(explanation)
+    .bind(&explanation)
     .execute(&state.pool)
     .await?;
     Ok(Json(json!({ "id": id, "status": "open" })))
@@ -840,6 +833,11 @@ pub async fn internal_list_reports(
     let search = query.search.as_deref().map(str::trim).unwrap_or("");
     if search.chars().count() > 100 {
         return Err(ApiError::unprocessable("search is too long"));
+    }
+    if search.chars().any(|c| c.is_control()) {
+        return Err(ApiError::unprocessable(
+            "search contains invalid characters",
+        ));
     }
     let rows: Vec<ModerationReportRow> = sqlx::query_as(
         "SELECT id, reporter_id, target_user_id, category, details, status,
@@ -1003,7 +1001,7 @@ pub async fn internal_evidence_content(
 pub async fn internal_resolve_report(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(body): Json<ResolveReportAdminRequest>,
+    ApiJson(body): ApiJson<ResolveReportAdminRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let status = match body.resolution.as_str() {
         "dismissed" => "dismissed",
@@ -1017,11 +1015,22 @@ pub async fn internal_resolve_report(
     };
     if let Some(restriction) = &body.restriction {
         validate_action(&restriction.action)?;
-        if restriction.reason.trim().is_empty() {
-            return Err(ApiError::unprocessable("a restriction needs a reason"));
-        }
+        validation::validate_text(
+            &restriction.reason,
+            TextPurpose::AdminNote,
+            FieldLimits::required(1, 1000),
+        )?;
         validate_expiry(restriction.expires_at)?;
     }
+    let notes = body
+        .notes
+        .as_deref()
+        .map(|notes| {
+            validation::validate_text(notes, TextPurpose::AdminNote, FieldLimits::optional(2000))
+                .map(|validated| validated.value)
+        })
+        .transpose()?
+        .filter(|notes| !notes.is_empty());
 
     let mut tx = state.pool.begin().await?;
     let current: Option<String> =
@@ -1043,7 +1052,7 @@ pub async fn internal_resolve_report(
     )
     .bind(id)
     .bind(status)
-    .bind(body.notes.as_deref().unwrap_or(&body.resolution))
+    .bind(notes.as_deref().unwrap_or(&body.resolution))
     .bind(body.resolver_id)
     .execute(&mut *tx)
     .await?;
@@ -1075,12 +1084,14 @@ pub async fn internal_resolve_report(
 
 pub async fn internal_create_restriction(
     State(state): State<AppState>,
-    Json(body): Json<CreateRestrictionAdminRequest>,
+    ApiJson(body): ApiJson<CreateRestrictionAdminRequest>,
 ) -> ApiResult<Json<RestrictionView>> {
     validate_action(&body.action)?;
-    if body.reason.trim().is_empty() {
-        return Err(ApiError::unprocessable("a restriction needs a reason"));
-    }
+    validation::validate_text(
+        &body.reason,
+        TextPurpose::AdminNote,
+        FieldLimits::required(1, 1000),
+    )?;
     validate_expiry(body.expires_at)?;
     if !chummatag_database::safety::account_is_active(&state.pool, body.user_id).await? {
         // Only refuse if the account does not exist at all; banned/deleted
@@ -1153,7 +1164,7 @@ pub async fn internal_list_appeals(
 pub async fn internal_resolve_appeal(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(body): Json<ResolveAppealAdminRequest>,
+    ApiJson(body): ApiJson<ResolveAppealAdminRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if !["accepted", "rejected"].contains(&body.status.as_str()) {
         return Err(ApiError::unprocessable(

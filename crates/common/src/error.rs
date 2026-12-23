@@ -40,6 +40,10 @@ pub enum ApiError {
     TooManyRequests(String),
     #[error("{0}")]
     Unavailable(String),
+    /// A typed validation failure: the envelope's `code` is the stable
+    /// [`chummatag_validation::ValidationCode`] string.
+    #[error("{0}")]
+    Validation(chummatag_validation::ValidationIssue),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -80,6 +84,16 @@ impl ApiError {
             ApiError::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::Validation(issue) => match issue.code {
+                chummatag_validation::ValidationCode::PayloadTooLarge => {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                }
+                chummatag_validation::ValidationCode::Duplicate => StatusCode::CONFLICT,
+                _ => match issue.code.category() {
+                    chummatag_validation::ValidationCategory::Malformed => StatusCode::BAD_REQUEST,
+                    _ => StatusCode::UNPROCESSABLE_ENTITY,
+                },
+            },
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -94,6 +108,7 @@ impl ApiError {
             ApiError::Unprocessable(_) => "unprocessable",
             ApiError::TooManyRequests(_) => "rate_limited",
             ApiError::Unavailable(_) => "unavailable",
+            ApiError::Validation(issue) => issue.code.as_str(),
             ApiError::Internal(_) => "internal",
         }
     }
@@ -129,5 +144,42 @@ impl From<sqlx::Error> for ApiError {
 impl From<serde_json::Error> for ApiError {
     fn from(err: serde_json::Error) -> Self {
         ApiError::Internal(anyhow::Error::new(err))
+    }
+}
+
+impl From<chummatag_validation::ValidationIssue> for ApiError {
+    fn from(issue: chummatag_validation::ValidationIssue) -> Self {
+        ApiError::Validation(issue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chummatag_validation::{ValidationCode, ValidationIssue};
+
+    #[test]
+    fn validation_issues_keep_their_code_and_status() {
+        let issue = ValidationIssue::new(ValidationCode::WrongContentType, "not a name")
+            .for_field("display_name");
+        let error = ApiError::from(issue);
+        assert_eq!(error.code(), "validation.wrong_content_type");
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let malformed = ApiError::from(ValidationIssue::new(
+            ValidationCode::InvalidEncoding,
+            "bad bytes",
+        ));
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let security = ApiError::from(ValidationIssue::new(
+            ValidationCode::MaliciousMarkup,
+            "script",
+        ));
+        assert_eq!(security.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let oversized = ApiError::from(ValidationIssue::new(
+            ValidationCode::PayloadTooLarge,
+            "too big",
+        ));
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

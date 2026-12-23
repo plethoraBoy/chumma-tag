@@ -313,7 +313,7 @@ async fn unmatch_closes_the_conversation_through_the_outbox() {
             roles: vec!["user".into()],
         },
         axum::extract::Path(match_id),
-        axum::Json(UnmatchRequest {
+        chummatag_common::ApiJson(UnmatchRequest {
             reason: Some("done".into()),
         }),
     )

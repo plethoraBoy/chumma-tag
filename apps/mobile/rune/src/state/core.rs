@@ -98,8 +98,11 @@ pub struct State {
     pub editing_profile: bool,
 
     // Sign-in / onboarding forms.
+    /// Dialling code, kept apart from the number so each field is short.
+    pub country_code: TextEdit,
     pub phone: TextEdit,
-    pub otp: TextEdit,
+    /// The six OTP boxes; each is its own real input.
+    pub otp_digits: [TextEdit; 6],
     pub birthdate: TextEdit,
     pub display_name: TextEdit,
     pub bio: TextEdit,
@@ -189,8 +192,9 @@ impl Default for State {
             report_category: "harassment".into(),
             report_details: TextEdit::new(""),
             editing_profile: false,
+            country_code: TextEdit::new("+1"),
             phone: TextEdit::new(""),
-            otp: TextEdit::new(""),
+            otp_digits: std::array::from_fn(|_| TextEdit::new("")),
             birthdate: TextEdit::new(""),
             display_name: TextEdit::new(""),
             bio: TextEdit::new(""),

@@ -110,7 +110,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     let published = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: phone,
             identity_key: key(1),
             signing_key: phone_signer.ed25519_key().to_base64(),
@@ -132,7 +132,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     let tablet_published = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: tablet,
             identity_key: key(5),
             signing_key: tablet_signer.ed25519_key().to_base64(),
@@ -153,7 +153,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: third,
             identity_key: key(11),
             signing_key: third_signer.ed25519_key().to_base64(),
@@ -181,7 +181,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: third,
             signature: third_signer.sign(message.as_bytes()).to_base64(),
         }),
@@ -193,7 +193,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: phone,
             signature: tablet_signer.sign(message.as_bytes()).to_base64(),
         }),
@@ -206,7 +206,7 @@ async fn bundle_claim_consumes_one_time_keys_and_revoke_disables_the_device() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: phone,
             signature: phone_signer.sign(message.as_bytes()).to_base64(),
         }),
@@ -291,7 +291,7 @@ async fn blocks_stop_bundle_claims_and_device_ownership_is_enforced() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: device,
             identity_key: key(4),
             signing_key: key(9),
@@ -324,7 +324,7 @@ async fn blocks_stop_bundle_claims_and_device_ownership_is_enforced() {
     let stolen = register_device(
         axum::extract::State(state.clone()),
         auth(alice),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: device,
             identity_key: key(6),
             signing_key: key(10),
@@ -363,7 +363,7 @@ async fn device_directory_lists_public_keys_and_respects_blocks() {
         let _ = register_device(
             axum::extract::State(state.clone()),
             auth(bob),
-            axum::Json(DeviceKeyUpload {
+            chummatag_common::ApiJson(DeviceKeyUpload {
                 device_id: device,
                 identity_key: key(seed),
                 signing_key: signer.ed25519_key().to_base64(),
@@ -391,7 +391,7 @@ async fn device_directory_lists_public_keys_and_respects_blocks() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(second),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: first,
             signature: first_signer.sign(message.as_bytes()).to_base64(),
         }),
@@ -472,7 +472,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
             register_device(
                 axum::extract::State(state),
                 auth(bob),
-                axum::Json(DeviceKeyUpload {
+                chummatag_common::ApiJson(DeviceKeyUpload {
                     device_id: device,
                     identity_key: key(seed),
                     signing_key,
@@ -493,7 +493,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
     let unsigned = set_approval_pin(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(SetApprovalPinRequest {
+        chummatag_common::ApiJson(SetApprovalPinRequest {
             device_id: tablet,
             signature: String::new(),
             current_pin: String::new(),
@@ -508,7 +508,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
     let _ = set_approval_pin(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(SetApprovalPinRequest {
+        chummatag_common::ApiJson(SetApprovalPinRequest {
             device_id: phone,
             signature: phone_signer.sign(message.as_bytes()).to_base64(),
             current_pin: String::new(),
@@ -523,7 +523,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(PinApprovalRequest {
+        chummatag_common::ApiJson(PinApprovalRequest {
             pin: "000000".into(),
         }),
     )
@@ -534,7 +534,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(PinApprovalRequest {
+        chummatag_common::ApiJson(PinApprovalRequest {
             pin: "246810".into(),
         }),
     )
@@ -563,7 +563,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
             axum::extract::State(state.clone()),
             auth(bob),
             axum::extract::Path(watch),
-            axum::Json(PinApprovalRequest {
+            chummatag_common::ApiJson(PinApprovalRequest {
                 pin: "111111".into(),
             }),
         )
@@ -582,7 +582,7 @@ async fn approval_pin_can_approve_a_device_and_locks_after_repeated_failures() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(watch),
-        axum::Json(PinApprovalRequest {
+        chummatag_common::ApiJson(PinApprovalRequest {
             pin: "246810".into(),
         }),
     )
@@ -612,7 +612,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: phone,
             identity_key: key(1),
             signing_key: phone_signer.ed25519_key().to_base64(),
@@ -624,7 +624,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
     let _ = register_device(
         axum::extract::State(state.clone()),
         auth(bob),
-        axum::Json(DeviceKeyUpload {
+        chummatag_common::ApiJson(DeviceKeyUpload {
             device_id: tablet,
             identity_key: key(5),
             signing_key: key(6),
@@ -638,7 +638,7 @@ async fn device_key_log_is_a_verifiable_tamper_evident_chain() {
         axum::extract::State(state.clone()),
         auth(bob),
         axum::extract::Path(tablet),
-        axum::Json(DeviceApprovalRequest {
+        chummatag_common::ApiJson(DeviceApprovalRequest {
             approver_device_id: phone,
             signature: phone_signer.sign(message.as_bytes()).to_base64(),
         }),

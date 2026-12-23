@@ -1,4 +1,5 @@
 use super::*;
+use chummatag_validation::{FieldLimits, TextPurpose};
 
 impl State {
     pub fn open_plan(&mut self) {
@@ -13,12 +14,28 @@ impl State {
     }
 
     pub fn send_plan(&mut self, conversation_id: Uuid) {
-        let when = self.plan_time.text.trim().to_string();
-        let place = self.plan_place.text.trim().to_string();
-        if when.is_empty() || place.is_empty() {
-            self.flash = Some("Pick a time and a place.".into());
-            return;
-        }
+        let when = match chummatag_validation::validate_text(
+            &self.plan_time.text,
+            TextPurpose::Generic,
+            FieldLimits::required(1, 120),
+        ) {
+            Ok(validated) => validated.value,
+            Err(issue) => {
+                self.flash = Some(format!("When: {}", issue.message));
+                return;
+            }
+        };
+        let place = match chummatag_validation::validate_text(
+            &self.plan_place.text,
+            TextPurpose::Generic,
+            FieldLimits::required(1, 200),
+        ) {
+            Ok(validated) => validated.value,
+            Err(issue) => {
+                self.flash = Some(format!("Where: {}", issue.message));
+                return;
+            }
+        };
         let body = format!("Plan: {when} · {place} (proposed)");
         self.message = TextEdit::new(body);
         self.composing_plan = false;
@@ -47,12 +64,21 @@ impl State {
     }
 
     pub fn add_trusted_contact(&mut self) {
-        let name = self.trusted_name.text.trim().to_string();
-        let phone = self.trusted_phone.text.trim().to_string();
-        if name.is_empty() || phone.is_empty() {
-            self.flash = Some("Enter a name and phone number for your trusted contact.".into());
-            return;
-        }
+        let name = match chummatag_validation::validate_person_name(&self.trusted_name.text, 80) {
+            Ok(name) => name,
+            Err(issue) => {
+                self.flash = Some(format!("Name: {}", issue.message));
+                return;
+            }
+        };
+        let phone = match chummatag_validation::phone::parse_contact_phone(&self.trusted_phone.text)
+        {
+            Ok(phone) => phone,
+            Err(issue) => {
+                self.flash = Some(format!("Phone: {}", issue.message));
+                return;
+            }
+        };
         self.request(
             Action::AddTrustedContact,
             vec![PendingCall::post(
@@ -82,7 +108,17 @@ impl State {
     /// id gives moderators context; the server verifies that both people are
     /// participants before storing it.
     pub fn submit_report(&mut self, peer_id: Uuid, conversation_id: Uuid) {
-        let details = self.report_details.text.trim().to_string();
+        let details = match chummatag_validation::validate_text(
+            &self.report_details.text,
+            TextPurpose::ReportDetails,
+            FieldLimits::optional_multiline(2000),
+        ) {
+            Ok(validated) => validated.value,
+            Err(issue) => {
+                self.flash = Some(format!("Details: {}", issue.message));
+                return;
+            }
+        };
         let mut body = json!({
             "target_user_id": peer_id,
             "category": self.report_category,
@@ -102,7 +138,13 @@ impl State {
 
     /// Send the current message text (used by normal send and plan).
     pub fn send_current_message(&mut self, conversation_id: Uuid) {
-        let body = self.message.text.trim().to_string();
+        let body = match chummatag_validation::validate_message(&self.message.text) {
+            Ok(body) => body,
+            Err(issue) => {
+                self.flash = Some(issue.message);
+                return;
+            }
+        };
         if body.is_empty() {
             return;
         }

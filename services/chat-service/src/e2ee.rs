@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use chummatag_authentication::password::{hash_password, verify_password};
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{ApiError, ApiJson, ApiResult};
 use chummatag_contracts::{
     approval_pin_message, device_approval_message, device_status_approved, device_status_pending,
     transparency_checkpoint_message, DeviceApprovalRequest, DeviceBundle, DeviceKeyUpload,
@@ -106,7 +106,7 @@ pub(crate) async fn shares_conversation(pool: &sqlx::PgPool, a: Uuid, b: Uuid) -
 pub async fn register_device(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<DeviceKeyUpload>,
+    ApiJson(body): ApiJson<DeviceKeyUpload>,
 ) -> ApiResult<Json<DeviceKeysResponse>> {
     validate_key(&body.identity_key)?;
     if body.signing_key.trim().is_empty() {
@@ -514,7 +514,7 @@ pub async fn approve_device(
     State(state): State<AppState>,
     user: AuthUser,
     Path(device_id): Path<Uuid>,
-    Json(body): Json<DeviceApprovalRequest>,
+    ApiJson(body): ApiJson<DeviceApprovalRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if body.approver_device_id == device_id {
         return Err(ApiError::unprocessable("a device cannot approve itself"));
@@ -572,11 +572,9 @@ pub async fn approve_device(
 }
 
 fn validate_pin(pin: &str) -> ApiResult<()> {
-    if (6..=12).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit()) {
-        Ok(())
-    } else {
-        Err(ApiError::unprocessable("the PIN must be 6 to 12 digits"))
-    }
+    chummatag_common::validation::validate_digit_code(pin, 6, 12)
+        .map(|_| ())
+        .map_err(ApiError::from)
 }
 
 /// Argon2 verification is deliberately slow: keep it off the async workers.
@@ -641,7 +639,7 @@ async fn pin_failure(
 pub async fn set_approval_pin(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<SetApprovalPinRequest>,
+    ApiJson(body): ApiJson<SetApprovalPinRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     validate_pin(&body.new_pin)?;
     let mut tx = state.pool.begin().await?;
@@ -705,7 +703,7 @@ pub async fn approve_device_with_pin(
     State(state): State<AppState>,
     user: AuthUser,
     Path(device_id): Path<Uuid>,
-    Json(body): Json<PinApprovalRequest>,
+    ApiJson(body): ApiJson<PinApprovalRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let mut tx = state.pool.begin().await?;
     let target: Option<TargetDeviceStatusRow> = sqlx::query_as(

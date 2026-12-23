@@ -1,10 +1,10 @@
 use super::*;
+use chummatag_validation as validation;
 
 impl State {
     pub fn my_id(&self) -> Option<Uuid> {
         self.session.as_ref().map(|session| session.user.id)
     }
-
     pub fn me(&self) -> Option<&Session> {
         self.session.as_ref()
     }
@@ -12,6 +12,11 @@ impl State {
     /// Queue a batch of API calls; [`poll`] applies the responses.
     pub fn request(&mut self, action: Action, calls: Vec<PendingCall>) {
         if calls.is_empty() {
+            return;
+        }
+        let base = self.base_url.text.trim();
+        if !is_http_url(base) {
+            self.error = Some("The API server must be an http:// or https:// URL.".into());
             return;
         }
         self.busy = true;
@@ -110,11 +115,13 @@ impl State {
     /// Set or change the approval PIN. When a PIN already exists and this
     /// device is approved, the signature path is not needed.
     pub fn set_approval_pin(&mut self) {
-        let pin = self.pin_new.text.trim().to_string();
-        if pin.len() < 6 || pin.len() > 12 || !pin.chars().all(|c| c.is_ascii_digit()) {
-            self.error = Some("Use a 6-12 digit PIN.".into());
-            return;
-        }
+        let pin = match validation::fields::validate_digit_code(&self.pin_new.text, 6, 12) {
+            Ok(pin) => pin,
+            Err(issue) => {
+                self.error = Some(issue.message);
+                return;
+            }
+        };
         let (Some(me), Some(device)) = (self.my_id(), self.device_id) else {
             return;
         };
@@ -135,11 +142,13 @@ impl State {
 
     /// Approve this pending device with the account's approval PIN.
     pub fn approve_device_with_pin(&mut self, device_id: Uuid) {
-        let pin = self.pin_approve.text.trim().to_string();
-        if pin.is_empty() {
-            self.error = Some("Enter your approval PIN.".into());
-            return;
-        }
+        let pin = match validation::fields::validate_digit_code(&self.pin_approve.text, 6, 12) {
+            Ok(pin) => pin,
+            Err(issue) => {
+                self.error = Some(issue.message);
+                return;
+            }
+        };
         let Some(me) = self.my_id() else {
             return;
         };
@@ -178,14 +187,16 @@ impl State {
     }
 
     pub fn save_passcode(&mut self) {
-        let a = self.passcode_input.text.trim().to_string();
-        let b = self.passcode_confirm.text.trim().to_string();
-        if a.len() < 4 {
-            self.lock_error = Some("Use at least 4 digits.".into());
-            return;
-        }
-        if a != b {
-            self.lock_error = Some("Those did not match. Try again.".into());
+        let a = match validation::fields::validate_digit_code(&self.passcode_input.text, 4, 12) {
+            Ok(code) => code,
+            Err(issue) => {
+                self.lock_error = Some(issue.message);
+                return;
+            }
+        };
+        let b = self.passcode_confirm.text.trim();
+        if let Err(issue) = validation::cross::confirmation(&a, b, "passcode") {
+            self.lock_error = Some(issue.message);
             return;
         }
         self.passcode = Some(a);
@@ -230,12 +241,20 @@ impl State {
 
     /// Persist name, bio and interests, then close the editor.
     pub fn save_profile_edit(&mut self) {
-        let display_name = self.display_name.text.trim().to_string();
-        if display_name.len() < 2 {
-            self.error = Some("Pick a display name (2+ characters).".into());
-            return;
-        }
-        let bio = self.bio.text.trim().to_string();
+        let display_name = match validation::validate_display_name(&self.display_name.text) {
+            Ok(name) => name,
+            Err(issue) => {
+                self.error = Some(format!("Display name: {}", issue.message));
+                return;
+            }
+        };
+        let bio = match validation::validate_bio(&self.bio.text) {
+            Ok(bio) => bio,
+            Err(issue) => {
+                self.error = Some(format!("Bio: {}", issue.message));
+                return;
+            }
+        };
         let interests = self.selected_interests.clone();
         self.request(
             Action::UpdateProfileDetails,

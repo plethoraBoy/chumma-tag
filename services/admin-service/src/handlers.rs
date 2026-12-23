@@ -4,7 +4,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{Extension, Form, Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html as AxumHtml, IntoResponse, Redirect, Response};
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
@@ -14,7 +14,10 @@ use sha2::Digest;
 use uuid::Uuid;
 
 use chummatag_authentication::{totp, verify_password};
-use chummatag_common::ApiError;
+use chummatag_common::{
+    validation::{self, FieldLimits, TextPurpose},
+    ApiError, ApiForm,
+};
 use chummatag_contracts::{
     AppealView, CreateRestrictionAdminRequest, ModerationReport, ResolveAppealAdminRequest,
     ResolveReportAdminRequest, RestrictionRequest, RestrictionView,
@@ -168,7 +171,7 @@ pub async fn login_page() -> AxumHtml<String> {
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Form(form): Form<LoginForm>,
+    ApiForm(form): ApiForm<LoginForm>,
 ) -> Response {
     match login_inner(&state, form, &headers).await {
         Ok(cookie) => {
@@ -221,7 +224,18 @@ async fn login_inner(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let email = form.email.trim().to_ascii_lowercase();
+    // Shape checks only; every failure gets the same generic message so the
+    // form never reveals which part was wrong.
+    let email = validation::validate_email(&form.email)
+        .map_err(|_| "Invalid email, password or code.".to_string())?
+        .to_ascii_lowercase();
+    if form.password.is_empty() || form.password.chars().count() > 256 {
+        return Err("Invalid email, password or code.".into());
+    }
+    let mfa_code = form.mfa_code.trim();
+    if mfa_code.len() != 6 || !mfa_code.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Invalid email, password or code.".into());
+    }
     // Only a non-reversible hash of the attempted address is stored.
     let email_hash = hex::encode(sha2::Sha256::digest(email.as_bytes()));
     let ip = client_ip(headers);
@@ -266,7 +280,7 @@ async fn login_inner(
         return Err("Too many failed attempts. Try again in a few minutes.".into());
     }
     let password_ok = verify_password(&form.password, &password_hash);
-    let mfa_step = totp::verify_step(&mfa_secret, form.mfa_code.trim(), now_secs);
+    let mfa_step = totp::verify_step(&mfa_secret, mfa_code, now_secs);
     if !(password_ok && mfa_step.is_some()) {
         let _ = sqlx::query(
             "UPDATE platform.admin_accounts
@@ -369,7 +383,7 @@ pub async fn logout(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminUser>,
     headers: HeaderMap,
-    Form(form): Form<CsrfForm>,
+    ApiForm(form): ApiForm<CsrfForm>,
 ) -> Result<Response, AdminError> {
     check_csrf(&admin, &form.csrf)?;
     if let Some(token) = session::cookie_value(&headers, session::SESSION_COOKIE) {
@@ -620,6 +634,12 @@ pub async fn reports(
         "open".into()
     };
     let search = filter.q.as_deref().unwrap_or("").trim().to_string();
+    if search.chars().count() > 100 || search.chars().any(|c| c.is_control()) {
+        return Err(AdminError::Page(
+            StatusCode::BAD_REQUEST,
+            "Search text is too long or contains invalid characters.".into(),
+        ));
+    }
     let page = filter.page.unwrap_or(1).max(1);
     let offset = i64::from(page - 1) * REPORT_PAGE_SIZE;
 
@@ -829,7 +849,7 @@ pub async fn resolve_report(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminUser>,
     Path(id): Path<Uuid>,
-    Form(form): Form<ResolveReportForm>,
+    ApiForm(form): ApiForm<ResolveReportForm>,
 ) -> Result<Response, AdminError> {
     check_csrf(&admin, &form.csrf)?;
     require_moderate(&admin)?;
@@ -847,17 +867,16 @@ pub async fn resolve_report(
         .filter(|action| !action.is_empty())
     {
         Some(action) => {
-            let reason = form.restriction_reason.as_deref().unwrap_or("").trim();
-            if reason.is_empty() {
-                return Err(AdminError::Page(
-                    StatusCode::BAD_REQUEST,
-                    "A restriction reason is required.".into(),
-                ));
-            }
+            let reason = validation::validate_text(
+                form.restriction_reason.as_deref().unwrap_or(""),
+                TextPurpose::AdminNote,
+                FieldLimits::required(1, 1000),
+            )
+            .map_err(|issue| AdminError::Page(StatusCode::BAD_REQUEST, issue.to_string()))?;
             Some(RestrictionRequest {
                 user_id: form.user_id,
                 action: action.to_string(),
-                reason: reason.to_string(),
+                reason: reason.value,
                 expires_at: parse_expiry(form.expires_at)?,
             })
         }
@@ -867,7 +886,20 @@ pub async fn resolve_report(
     let request = ResolveReportAdminRequest {
         resolver_id: admin.admin_id,
         resolution: form.resolution.clone(),
-        notes: form.notes.clone().filter(|n| !n.trim().is_empty()),
+        notes: form
+            .notes
+            .as_deref()
+            .map(|notes| {
+                validation::validate_text(
+                    notes,
+                    TextPurpose::AdminNote,
+                    FieldLimits::optional(2000),
+                )
+                .map(|validated| validated.value)
+            })
+            .transpose()
+            .map_err(|issue| AdminError::Page(StatusCode::BAD_REQUEST, issue.to_string()))?
+            .filter(|notes| !notes.is_empty()),
         restriction,
     };
     api.resolve_report(id, &request).await?;
@@ -978,10 +1010,16 @@ pub async fn resolve_appeal(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminUser>,
     Path(id): Path<Uuid>,
-    Form(form): Form<ResolveAppealForm>,
+    ApiForm(form): ApiForm<ResolveAppealForm>,
 ) -> Result<Response, AdminError> {
     check_csrf(&admin, &form.csrf)?;
     require_moderate(&admin)?;
+    if !["accepted", "rejected"].contains(&form.status.as_str()) {
+        return Err(AdminError::Page(
+            StatusCode::BAD_REQUEST,
+            "Appeal decisions are accepted or rejected.".into(),
+        ));
+    }
     let api = state.moderation.as_ref().ok_or_else(|| {
         AdminError::Page(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1172,7 +1210,7 @@ pub async fn create_restriction(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminUser>,
     Path(id): Path<Uuid>,
-    Form(form): Form<RestrictionForm>,
+    ApiForm(form): ApiForm<RestrictionForm>,
 ) -> Result<Response, AdminError> {
     check_csrf(&admin, &form.csrf)?;
     require_moderate(&admin)?;
@@ -1188,12 +1226,19 @@ pub async fn create_restriction(
             "A restriction reason is required.".into(),
         ));
     }
+    let reason = validation::validate_text(
+        &form.reason,
+        TextPurpose::AdminNote,
+        FieldLimits::required(1, 1000),
+    )
+    .map_err(|issue| AdminError::Page(StatusCode::BAD_REQUEST, issue.to_string()))?
+    .value;
     let restriction = api
         .create_restriction(&CreateRestrictionAdminRequest {
             created_by: admin.admin_id,
             user_id: id,
             action: form.action.clone(),
-            reason: form.reason.trim().to_string(),
+            reason,
             expires_at: parse_expiry(form.expires_at)?,
         })
         .await?;
@@ -1245,10 +1290,25 @@ pub async fn set_account_status(
     State(state): State<AppState>,
     Extension(admin): Extension<AdminUser>,
     Path(id): Path<Uuid>,
-    Form(form): Form<SetStatusForm>,
+    ApiForm(form): ApiForm<SetStatusForm>,
 ) -> Result<Response, AdminError> {
     check_csrf(&admin, &form.csrf)?;
     require_moderate(&admin)?;
+    if !["active", "restricted", "suspended", "banned"].contains(&form.status.as_str()) {
+        return Err(AdminError::Page(
+            StatusCode::BAD_REQUEST,
+            "Unknown account status.".into(),
+        ));
+    }
+    let reason = form
+        .reason
+        .as_deref()
+        .map(|reason| {
+            validation::validate_text(reason, TextPurpose::AdminNote, FieldLimits::optional(500))
+                .map(|validated| validated.value)
+        })
+        .transpose()
+        .map_err(|issue| AdminError::Page(StatusCode::BAD_REQUEST, issue.to_string()))?;
     let identity = state.identity.as_ref().ok_or_else(|| {
         AdminError::Page(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1256,7 +1316,7 @@ pub async fn set_account_status(
         )
     })?;
     identity
-        .set_status(id, &form.status, form.reason.as_deref())
+        .set_status(id, &form.status, reason.as_deref())
         .await?;
     audit(
         &state.pool,

@@ -50,7 +50,7 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
 
     match action {
         Action::RequestOtp => {
-            state.otp = TextEdit::new("");
+            state.otp_digits = std::array::from_fn(|_| TextEdit::new(""));
             state.screen = Screen::Otp;
             state.flash = Some("We sent you a code.".into());
         }
@@ -101,6 +101,9 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
         }
         Action::SaveInterests => {
             state.onboarding.needs_interests = false;
+            state.route_after_onboarding();
+        }
+        Action::SavePreferences => {
             state.onboarding.needs_preferences = false;
             state.route_after_onboarding();
         }

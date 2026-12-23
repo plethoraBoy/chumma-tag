@@ -4,17 +4,26 @@ use super::*;
 // Sign-in and onboarding
 // ---------------------------------------------------------------------------
 
+/// The two fields as one E.164-ish number: `+` then the dialling code and the
+/// national number, with all formatting removed.
+fn full_phone(state: &State) -> String {
+    let digits = |text: &str| -> String { text.chars().filter(|c| c.is_ascii_digit()).collect() };
+    format!(
+        "+{}{}",
+        digits(&state.country_code.text),
+        digits(&state.phone.text)
+    )
+}
+
 fn request_otp(s: &mut State) {
-    // Be liberal in what we accept: spaces, dashes and parentheses are
-    // formatting, not part of the number.
-    let phone: String = s
-        .phone
-        .text
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.'))
-        .collect();
-    if phone.len() < 8 {
-        s.error = Some("Enter your phone number with country code.".into());
+    let country = s.country_code.text.trim();
+    if country.is_empty() || !country.chars().all(|c| c.is_ascii_digit() || c == '+') {
+        s.error = Some("Country code: digits only, like +1 or +91.".into());
+        return;
+    }
+    let phone = full_phone(s);
+    if let Err(issue) = chummatag_validation::parse_phone(&phone, None) {
+        s.error = Some(issue.message);
         return;
     }
     s.request(
@@ -33,9 +42,20 @@ pub(super) fn phone(state: &State, p: &Palette) -> El {
     }
     bottom = bottom
         .child(
-            ui::field(&state.phone, "phone", "Phone number", "+1 555 010 9999", p)
-                .on_edit(|s: &mut State| &mut s.phone)
-                .on_submit(|s: &mut State, _| request_otp(s)),
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    ui::field(&state.country_code, "country-code", "Code", "+1", p)
+                        .w(84.0)
+                        .on_edit(|s: &mut State| &mut s.country_code),
+                )
+                .child(
+                    ui::field(&state.phone, "phone", "Phone number", "555 010 9999", p)
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| &mut s.phone)
+                        .on_submit(|s: &mut State, _| request_otp(s)),
+                ),
         )
         .child(
             ui::primary_button("Send code", "send-code", p)
@@ -68,13 +88,21 @@ pub(super) fn phone(state: &State, p: &Palette) -> El {
         )
         .child(bottom)
 }
+fn otp_code(state: &State) -> String {
+    state
+        .otp_digits
+        .iter()
+        .map(|digit| digit.text.trim())
+        .collect()
+}
+
 fn submit_otp(s: &mut State) {
-    let code = s.otp.text.trim().to_string();
-    if code.len() != 6 {
-        s.error = Some("Enter the six-digit code.".into());
+    let code = otp_code(s);
+    if let Err(issue) = chummatag_validation::validate_otp_code(&code) {
+        s.error = Some(issue.message);
         return;
     }
-    let phone = s.phone.text.trim().to_string();
+    let phone = full_phone(s);
     s.request(
         Action::VerifyOtp,
         vec![PendingCall::post(
@@ -105,12 +133,21 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
+    let mut digits = row().w_full().gap(8.0);
+    for index in 0..6 {
+        digits = digits.child(
+            ui::code_box_input(
+                &state.otp_digits[index],
+                &format!("otp-digit-{index}"),
+                &format!("Digit {}", index + 1),
+                p,
+            )
+            .on_edit(move |s: &mut State| &mut s.otp_digits[index])
+            .on_submit(|s: &mut State, _| submit_otp(s)),
+        );
+    }
     card = card
-        .child(
-            ui::field_code(&state.otp, "otp", "Six-digit code", p)
-                .on_edit(|s: &mut State| &mut s.otp)
-                .on_submit(|s: &mut State, _| submit_otp(s)),
-        )
+        .child(digits)
         .child(ui::primary_button("Verify", "verify", p).on_press(|s: &mut State| submit_otp(s)))
         .child(ui::divider(p))
         .child(
@@ -140,7 +177,7 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
                         .child(ui::display("Check your texts.", p))
                         .child(
                             ui::caption(
-                                format!("We sent a six-digit code to {}.", state.phone.text.trim()),
+                                format!("We sent a six-digit code to {}.", full_phone(state)),
                                 p,
                             )
                             .w_full(),
@@ -151,11 +188,61 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
         )
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    use chrono::Datelike;
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    chrono::NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|first| first.pred_opt())
+        .map(|last| last.day())
+        .unwrap_or(31)
+}
+
+fn birthdate_parts(state: &State) -> (i32, u32, u32) {
+    use chrono::Datelike;
+    let raw = state.birthdate.text.trim().to_string();
+    let mut parts = raw.split('-');
+    let year = parts.next().and_then(|v| v.parse().ok());
+    let month = parts.next().and_then(|v| v.parse().ok());
+    let day = parts.next().and_then(|v| v.parse().ok());
+    match (year, month, day) {
+        (Some(year), Some(month), Some(day)) => (year, month, day),
+        _ => (Utc::now().year() - 25, 1, 1),
+    }
+}
+
+fn set_birthdate(s: &mut State, year: i32, month: u32, day: u32) {
+    let day = day.clamp(1, days_in_month(year, month));
+    s.birthdate = TextEdit::new(format!("{year:04}-{month:02}-{day:02}"));
+}
+
+fn age_on(year: i32, month: u32, day: u32) -> Option<i32> {
+    use chrono::Datelike;
+    let birth = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let today = Utc::now().date_naive();
+    let mut age = today.year() - birth.year();
+    if (today.month(), today.day()) < (birth.month(), birth.day()) {
+        age -= 1;
+    }
+    Some(age)
+}
+
 fn submit_birthdate(s: &mut State) {
-    // Accept the common separators; the API wants YYYY-MM-DD.
-    let value = s.birthdate.text.trim().replace(['/', '.', ' '], "-");
-    if value.len() != 10 {
-        s.error = Some("Use the format YYYY-MM-DD.".into());
+    use chrono::Datelike;
+    let value = s.birthdate.text.trim().to_string();
+    let Some(date) = chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok() else {
+        s.error = Some("Pick a valid date.".into());
+        return;
+    };
+    if age_on(date.year(), date.month(), date.day()).unwrap_or(0) < 18 {
+        s.error = Some("You must be 18 or older to use ChummaTag.".into());
         return;
     }
     s.request(
@@ -168,11 +255,17 @@ fn submit_birthdate(s: &mut State) {
 }
 
 pub(super) fn birthdate(state: &State, p: &Palette) -> El {
+    use chrono::Datelike;
+    let (year, month, day) = birthdate_parts(state);
+    let this_year = Utc::now().year();
+    let (floor, ceiling) = (this_year - 100, this_year - 18);
+    let age = age_on(year, month, day);
+
     let mut card = ui::feature_card("auth", p)
         .child(ui::heading("Your birthday", p))
         .child(
             ui::caption(
-                "ChummaTag is 18+ only. We use this once to verify your age; it is never shown to others.",
+                "ChummaTag is 18+ only. Tap to choose; nothing here is ever shown to others.",
                 p,
             )
             .w_full(),
@@ -180,19 +273,71 @@ pub(super) fn birthdate(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
-    card = card
+
+    let year_row = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(text("Year").font(ui::BODY_STRONG).color(p.text).grow(1.0))
         .child(
-            ui::field(&state.birthdate, "birthdate", "Birthdate", "1999-04-30", p)
-                .on_edit(|s: &mut State| &mut s.birthdate)
-                .on_submit(|s: &mut State, _| submit_birthdate(s)),
+            ui::small_button("−", "birth-year-minus", p).on_press(move |s: &mut State| {
+                let (y, m, d) = birthdate_parts(s);
+                set_birthdate(s, (y - 1).max(floor), m, d);
+            }),
         )
+        .child(text(year.to_string()).font(ui::NUMERAL).color(p.text))
+        .child(
+            ui::small_button("+", "birth-year-plus", p).on_press(move |s: &mut State| {
+                let (y, m, d) = birthdate_parts(s);
+                set_birthdate(s, (y + 1).min(ceiling), m, d);
+            }),
+        );
+
+    let mut months = row().w_full().gap(6.0).flex_wrap();
+    for (index, name) in MONTHS.iter().enumerate() {
+        let value = index as u32 + 1;
+        months = months.child(
+            ui::chip(*name, value == month, p).on_press(move |s: &mut State| {
+                let (y, _, d) = birthdate_parts(s);
+                set_birthdate(s, y, value, d);
+            }),
+        );
+    }
+
+    let mut days = row().w_full().gap(6.0).flex_wrap();
+    for value in 1..=days_in_month(year, month) {
+        days = days.child(ui::chip(value.to_string(), value == day, p).on_press(
+            move |s: &mut State| {
+                let (y, m, _) = birthdate_parts(s);
+                set_birthdate(s, y, m, value);
+            },
+        ));
+    }
+
+    let summary = match age {
+        Some(age) => format!(
+            "{} {} {} · {age} years old",
+            day,
+            MONTHS[(month - 1) as usize],
+            year
+        ),
+        None => "Pick a real date.".to_string(),
+    };
+
+    card = card
+        .child(year_row)
+        .child(ui::micro("Month", p))
+        .child(months)
+        .child(ui::micro("Day", p))
+        .child(days)
+        .child(ui::caption(summary, p))
         .child(
             ui::primary_button("Continue", "save-birthdate", p)
                 .on_press(|s: &mut State| submit_birthdate(s)),
         );
     auth_shell(
         p,
-        3,
+        5,
         "18+ only.",
         "No exceptions.",
         "One quick check, then you're in.",
@@ -201,12 +346,20 @@ pub(super) fn birthdate(state: &State, p: &Palette) -> El {
 }
 
 fn submit_profile(s: &mut State) {
-    let display_name = s.display_name.text.trim().to_string();
-    if display_name.len() < 2 {
-        s.error = Some("Pick a display name (2+ characters).".into());
-        return;
-    }
-    let bio = s.bio.text.trim().to_string();
+    let display_name = match chummatag_validation::validate_display_name(&s.display_name.text) {
+        Ok(name) => name,
+        Err(issue) => {
+            s.error = Some(format!("Display name: {}", issue.message));
+            return;
+        }
+    };
+    let bio = match chummatag_validation::validate_bio(&s.bio.text) {
+        Ok(bio) => bio,
+        Err(issue) => {
+            s.error = Some(format!("Bio: {}", issue.message));
+            return;
+        }
+    };
     s.request(
         Action::SaveProfile,
         vec![PendingCall::put(
@@ -256,7 +409,7 @@ pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
         );
     auth_shell(
         p,
-        4,
+        3,
         "Make it yours.",
         "Stay private.",
         "Your name and bio only appear after a mutual Tag.",
@@ -277,24 +430,51 @@ pub(super) fn toggle_interest(s: &mut State, id: &str) {
 }
 
 fn submit_interests(s: &mut State) {
-    let mut age_min: i32 = s.age_min.text.trim().parse().unwrap_or(18);
-    let mut age_max: i32 = s.age_max.text.trim().parse().unwrap_or(99);
-    // Forgiving input: a swapped range is a typo, not an error.
-    if age_min > age_max {
-        std::mem::swap(&mut age_min, &mut age_max);
-    }
-    age_min = age_min.clamp(18, 99);
-    age_max = age_max.clamp(age_min, 99);
     let interests = s.selected_interests.clone();
     s.request(
         Action::SaveInterests,
-        vec![
-            PendingCall::put("/v1/profile/me", json!({ "interests": interests })),
-            PendingCall::put(
-                "/v1/profile/me/preferences",
-                json!({ "age_min": age_min, "age_max": age_max, "discoverable": true }),
-            ),
-        ],
+        vec![PendingCall::put(
+            "/v1/profile/me",
+            json!({ "interests": interests }),
+        )],
+    );
+}
+
+fn submit_preferences(s: &mut State) {
+    let parse_age = |text: &str, fallback: i32| -> Result<i32, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(fallback);
+        }
+        trimmed
+            .parse::<i32>()
+            .map_err(|_| "Ages are whole numbers.".to_string())
+    };
+    let age_min = match parse_age(&s.age_min.text, 18) {
+        Ok(value) => value,
+        Err(message) => {
+            s.error = Some(message);
+            return;
+        }
+    };
+    let age_max = match parse_age(&s.age_max.text, 99) {
+        Ok(value) => value,
+        Err(message) => {
+            s.error = Some(message);
+            return;
+        }
+    };
+    // Never silently swap or clamp: that would change what the user asked for.
+    if let Err(issue) = chummatag_validation::cross::age_range(age_min, age_max) {
+        s.error = Some(issue.message);
+        return;
+    }
+    s.request(
+        Action::SavePreferences,
+        vec![PendingCall::put(
+            "/v1/profile/me/preferences",
+            json!({ "age_min": age_min, "age_max": age_max, "discoverable": true }),
+        )],
     );
 }
 
@@ -318,37 +498,106 @@ pub(super) fn interests(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
+    card = card.child(chips).child(
+        ui::primary_button("Continue", "save-interests", p)
+            .on_press(|s: &mut State| submit_interests(s)),
+    );
+    auth_shell(
+        p,
+        4,
+        "What are you into?",
+        "Pick a few.",
+        "Shared interests are the first thing a card shows.",
+        card,
+    )
+}
+
+fn bump_age(field: &mut TextEdit, delta: i32, floor: i32, ceiling: i32) {
+    let current: i32 = field
+        .text
+        .trim()
+        .parse()
+        .unwrap_or(floor)
+        .clamp(floor, ceiling);
+    let next = (current + delta).clamp(floor, ceiling);
+    *field = TextEdit::new(next.to_string());
+}
+
+pub(super) fn preferences(state: &State, p: &Palette) -> El {
+    let min: i32 = state
+        .age_min
+        .text
+        .trim()
+        .parse()
+        .unwrap_or(18)
+        .clamp(18, 99);
+    let max: i32 = state
+        .age_max
+        .text
+        .trim()
+        .parse()
+        .unwrap_or(99)
+        .clamp(min, 99);
+    let mut card = ui::feature_card("auth", p)
+        .child(ui::heading("Who do you want to see?", p))
+        .child(
+            ui::caption(
+                "A match needs both people inside each other's range, so this filters both ways. Tap, don't type.",
+                p,
+            )
+            .w_full(),
+        );
+    if let Some(notice) = notices(state, p) {
+        card = card.child(notice);
+    }
     card = card
-        .child(chips)
-        .child(ui::divider(p))
-        .child(ui::micro("Age range", p))
         .child(
             row()
                 .w_full()
                 .gap(10.0)
+                .center_y()
                 .child(
-                    ui::field(&state.age_min, "age-min", "Min age", "18", p)
-                        .grow(1.0)
-                        .h(48.0)
-                        .on_edit(|s: &mut State| &mut s.age_min),
+                    text("Youngest")
+                        .font(ui::BODY_STRONG)
+                        .color(p.text)
+                        .grow(1.0),
                 )
                 .child(
-                    ui::field(&state.age_max, "age-max", "Max age", "99", p)
-                        .grow(1.0)
-                        .h(48.0)
-                        .on_edit(|s: &mut State| &mut s.age_max),
+                    ui::small_button("−", "age-min-minus", p)
+                        .on_press(move |s: &mut State| bump_age(&mut s.age_min, -1, 18, max)),
+                )
+                .child(text(min.to_string()).font(ui::NUMERAL).color(p.text))
+                .child(
+                    ui::small_button("+", "age-min-plus", p)
+                        .on_press(move |s: &mut State| bump_age(&mut s.age_min, 1, 18, max)),
                 ),
         )
         .child(
-            ui::primary_button("Finish setup", "save-interests", p)
-                .on_press(|s: &mut State| submit_interests(s)),
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(text("Oldest").font(ui::BODY_STRONG).color(p.text).grow(1.0))
+                .child(
+                    ui::small_button("−", "age-max-minus", p)
+                        .on_press(move |s: &mut State| bump_age(&mut s.age_max, -1, min, 99)),
+                )
+                .child(text(max.to_string()).font(ui::NUMERAL).color(p.text))
+                .child(
+                    ui::small_button("+", "age-max-plus", p)
+                        .on_press(move |s: &mut State| bump_age(&mut s.age_max, 1, min, 99)),
+                ),
+        )
+        .child(
+            ui::primary_button("Start meeting people", "save-preferences", p)
+                .on_press(|s: &mut State| submit_preferences(s)),
         );
     auth_shell(
         p,
-        5,
-        "What are you into?",
-        "Pick a few.",
-        "Shared interests are the first thing a card shows.",
+        6,
+        "Your range.",
+        "Their range.",
+        "You only meet people whose range includes you too.",
         card,
     )
 }

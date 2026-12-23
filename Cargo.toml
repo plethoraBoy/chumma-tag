@@ -9,6 +9,7 @@ members = [
     "crates/observability",
     "crates/platform-adapters",
     "crates/test-utils",
+    "crates/validation",
     "services/api-gateway",
     "services/identity-service",
     "services/profile-service",
@@ -36,6 +37,7 @@ chummatag-authentication = { path = "crates/authentication" }
 chummatag-observability = { path = "crates/observability" }
 chummatag-platform-adapters = { path = "crates/platform-adapters" }
 chummatag-test-utils = { path = "crates/test-utils" }
+chummatag-validation = { path = "crates/validation" }
 
 # --- runtime ---------------------------------------------------------------
 axum = { version = "0.8", features = ["ws", "macros"] }

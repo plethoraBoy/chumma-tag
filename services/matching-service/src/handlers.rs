@@ -7,7 +7,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use chummatag_authentication::AuthUser;
-use chummatag_common::{ApiError, ApiResult};
+use chummatag_common::{
+    validation::{self, FieldLimits, TextPurpose},
+    ApiError, ApiJson, ApiResult,
+};
 use chummatag_contracts::{
     BlockPairRequest, DecisionRequest, DecisionResponse, DecisionStatus, InternalPairView,
     MatchListResponse, MatchSummary, RevealedProfile, TagDecision, UnmatchRequest,
@@ -187,7 +190,7 @@ pub async fn decide_route(
     State(state): State<AppState>,
     user: AuthUser,
     Path(pair_id): Path<Uuid>,
-    Json(body): Json<DecisionRequest>,
+    ApiJson(body): ApiJson<DecisionRequest>,
 ) -> ApiResult<Json<DecisionResponse>> {
     let pair = decide_handler_pair(&state, pair_id).await?;
     Ok(Json(
@@ -312,8 +315,17 @@ pub async fn unmatch(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<UnmatchRequest>,
+    ApiJson(body): ApiJson<UnmatchRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let reason = body
+        .reason
+        .as_deref()
+        .map(|reason| {
+            validation::validate_text(reason, TextPurpose::Generic, FieldLimits::optional(500))
+                .map(|validated| validated.value)
+        })
+        .transpose()?
+        .filter(|reason| !reason.is_empty());
     let mut tx = state.pool.begin().await?;
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE matching.matches
@@ -323,7 +335,7 @@ pub async fn unmatch(
     )
     .bind(id)
     .bind(user.user_id)
-    .bind(body.reason.as_deref())
+    .bind(reason.as_deref())
     .fetch_optional(&mut *tx)
     .await?;
     let Some((user_a, user_b)) = row else {
@@ -363,7 +375,7 @@ pub async fn internal_match(
 /// usual `match.unmatched` outbox events so chat conversations close too.
 pub async fn internal_block_pair(
     State(state): State<AppState>,
-    Json(body): Json<BlockPairRequest>,
+    ApiJson(body): ApiJson<BlockPairRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     if body.user_a == body.user_b {
         return Err(ApiError::unprocessable("a block needs two different users"));

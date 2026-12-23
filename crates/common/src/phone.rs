@@ -1,33 +1,31 @@
 //! Phone-number hygiene. Numbers are the primary login identifier, so they are
 //! normalized to a canonical `+<digits>` form before they ever reach storage.
+//!
+//! The actual rules live in the shared validation engine: the country table
+//! knows every dialling code and plausible national length, and the parser
+//! rejects content that is not a phone number at all. Nothing here is specific
+//! to one region.
 
-/// Normalize a user supplied phone number to E.164-ish canonical form.
+use chummatag_validation::{parse_phone, PhoneNumber, ValidationIssue};
+
+/// Normalize a user supplied international phone number to E.164.
 ///
-/// Accepts spaces, dashes and parentheses; strips a leading `00`; requires an
-/// explicit country code (leading `+`) so we never guess a region.
+/// Requires an explicit country code (leading `+` or `00`) so we never guess a
+/// region from a bare national number. Kept as the string-based helper for
+/// existing call sites; new code should prefer [`validate_phone`].
 pub fn normalize_phone(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let mut digits = String::with_capacity(trimmed.len());
-    let mut had_plus = false;
-    for (i, ch) in trimmed.chars().enumerate() {
-        match ch {
-            '+' if i == 0 => had_plus = true,
-            '0'..='9' => digits.push(ch),
-            ' ' | '-' | '(' | ')' | '.' => {}
-            other => return Err(format!("unexpected character '{other}' in phone number")),
-        }
-    }
-    if digits.starts_with("00") {
-        digits.drain(..2);
-        had_plus = true;
-    }
-    if !had_plus {
-        return Err("phone number must start with '+' and a country code".into());
-    }
-    if !(8..=15).contains(&digits.len()) {
-        return Err("phone number must contain 8 to 15 digits".into());
-    }
-    Ok(format!("+{digits}"))
+    validate_phone(raw, None)
+        .map(|phone| phone.e164)
+        .map_err(|issue| issue.to_string())
+}
+
+/// Typed phone validation with an optional default country (ISO 3166-1
+/// alpha-2) for national-format input.
+pub fn validate_phone(
+    raw: &str,
+    default_country: Option<&str>,
+) -> Result<PhoneNumber, ValidationIssue> {
+    parse_phone(raw, default_country)
 }
 
 #[cfg(test)]
@@ -52,5 +50,13 @@ mod tests {
         assert!(normalize_phone("555-0100").is_err());
         assert!(normalize_phone("+12").is_err());
         assert!(normalize_phone("+1abc").is_err());
+        assert!(normalize_phone("Aria").is_err());
+        assert!(normalize_phone("a@b.com").is_err());
+    }
+
+    #[test]
+    fn national_format_needs_a_country() {
+        assert!(validate_phone("9876543210", Some("IN")).is_ok());
+        assert!(validate_phone("9876543210", None).is_err());
     }
 }

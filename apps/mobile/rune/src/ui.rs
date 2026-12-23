@@ -419,10 +419,10 @@ pub fn scroll_column(key: &str) -> El {
         })
 }
 
-/// Five-step onboarding progress; `step` is 1-based.
+/// Onboarding progress; `step` is 1-based.
 pub fn step_progress(step: usize, p: &Palette) -> El {
     let mut row = rune::row().w_full().gap(6.0);
-    for index in 1..=5 {
+    for index in 1..=6 {
         let filled = index <= step;
         row = row.child(el().h(3.0).grow(1.0).radius(2.0).fill(if filled {
             p.brand
@@ -747,6 +747,22 @@ pub fn field_code(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
         .h(64.0)
         .padding(18.0)
         .radius(16.0)
+        .fill(p.input)
+        .border(1.0, p.border)
+        .label(label)
+}
+
+/// One box of a segmented code entry. Every box is a real text input, so the
+/// platform keyboard, IME and focus behave exactly as in any other field.
+pub fn code_box_input(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
+    text_input(edit, CODE)
+        .key(key.to_string())
+        .placeholder("•", p.faint)
+        .color(p.text)
+        .h(54.0)
+        .grow(1.0)
+        .padding(16.0)
+        .radius(14.0)
         .fill(p.input)
         .border(1.0, p.border)
         .label(label)
