@@ -24,6 +24,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         match state.screen {
             Screen::Phone => phone(state, &p),
             Screen::Otp => otp(state, &p),
+            Screen::Checking => checking(state, &p),
             Screen::Birthdate => birthdate(state, &p),
             Screen::ProfileSetup => profile_setup(state, &p),
             Screen::Interests => interests(state, &p),
@@ -116,6 +117,9 @@ fn server_field(state: &State, p: &Palette) -> El {
     .on_edit(|s: &mut State| &mut s.base_url)
 }
 
+/// Onboarding has four steps: birthday, profile, interests, preferences.
+const ONBOARDING_STEPS: usize = 4;
+
 /// Onboarding shell: brand row, step progress, a two-line hero and the form.
 fn auth_shell(p: &Palette, step: usize, line: &str, accent: &str, sub: &str, content: El) -> El {
     col()
@@ -138,7 +142,7 @@ fn auth_shell(p: &Palette, step: usize, line: &str, accent: &str, sub: &str, con
                     col()
                         .w_full()
                         .gap(8.0)
-                        .child(ui::step_progress(step, p))
+                        .child(ui::step_progress(step, ONBOARDING_STEPS, p))
                         .child(text(line).font(ui::DISPLAY).color(p.text).wrap().w_full())
                         .child(
                             text(accent)

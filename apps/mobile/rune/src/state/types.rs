@@ -83,6 +83,8 @@ impl Tab {
 pub enum Screen {
     Phone,
     Otp,
+    /// Waiting for the profile service's onboarding flags before routing.
+    Checking,
     Birthdate,
     ProfileSetup,
     Interests,
@@ -105,12 +107,18 @@ pub struct Session {
 pub enum Action {
     RequestOtp,
     VerifyOtp,
+    /// Merge the profile service's onboarding flags after sign-in.
+    ReconcileOnboarding,
     SetBirthdate,
     SaveProfile,
     LoadInterests,
     SaveInterests,
     SavePreferences,
     UpdateAgeRange,
+    /// Save the discovery visibility switch from the Profile tab.
+    UpdateDiscoverable,
+    /// Upload a picked avatar image (base64 body built when sending).
+    UploadAvatar,
     StartSession,
     StopSession,
     LoadCards,

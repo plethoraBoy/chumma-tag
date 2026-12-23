@@ -663,6 +663,7 @@ dependencies = [
  "chummatag-contracts",
  "chummatag-database",
  "chummatag-observability",
+ "chummatag-test-utils",
  "http",
  "serde",
  "serde_json",

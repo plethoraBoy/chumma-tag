@@ -38,19 +38,25 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
     let Some(first) = responses.first() else {
         return;
     };
-    if first.status == 401 {
+    if first.status == 401 && !matches!(&action, Action::RequestOtp | Action::VerifyOtp) {
         state.sign_out_locally();
         state.error = Some("Your session expired. Sign in again.".into());
         return;
     }
     if !first.ok() {
-        state.error = Some(first.error_message());
+        let message = first.error_message();
+        state.error = Some(if first.status == 429 {
+            format!("{message} Wait a moment before trying again.")
+        } else {
+            message
+        });
         return;
     }
 
     match action {
         Action::RequestOtp => {
             state.otp_digits = std::array::from_fn(|_| TextEdit::new(""));
+            state.otp_cooldown = RESEND_COOLDOWN_SECONDS;
             state.screen = Screen::Otp;
             state.flash = Some("We sent you a code.".into());
         }
@@ -74,17 +80,44 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
                 }
                 state.persisted_user = Some(user_id);
                 state.onboarding = verify.onboarding;
+                // Identity only knows the birthdate step. Ask the profile
+                // service for the rest (profile, interests, preferences)
+                // before letting anyone into Main.
+                state.reconcile_onboarding();
                 state.route_after_onboarding();
                 state.register_device();
             }
             None => state.error = Some("Unexpected response from the server.".into()),
         },
+        Action::ReconcileOnboarding => match parse::<MyProfileResponse>(&first.body) {
+            Some(profile) => {
+                state.adopt_profile(profile);
+                state.onboarding_checked = true;
+                if state.in_onboarding() {
+                    state.route_after_onboarding();
+                }
+            }
+            None => state.error = Some("Unexpected response from the server.".into()),
+        },
         Action::SetBirthdate => {
             state.onboarding.needs_birthdate = false;
+            // The same request carries the profile flags, so the next step is
+            // never guessed from the identity response alone.
+            if let Some(profile) = responses
+                .get(1)
+                .filter(|response| response.ok())
+                .and_then(|response| parse::<MyProfileResponse>(&response.body))
+            {
+                state.adopt_profile(profile);
+                state.onboarding_checked = true;
+            }
             state.route_after_onboarding();
         }
         Action::SaveProfile => {
-            state.onboarding.needs_profile = false;
+            if let Some(profile) = parse::<MyProfileResponse>(&first.body) {
+                state.adopt_profile(profile);
+                state.onboarding_checked = true;
+            }
             state.route_after_onboarding();
         }
         Action::UpdateProfileDetails => {
@@ -92,19 +125,52 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
                 state.profile = Some(profile);
             }
             state.editing_profile = false;
+            state.avatar_removed = false;
             state.flash = Some("Profile updated.".into());
         }
+        Action::UploadAvatar => match parse::<AvatarUploadResponse>(&first.body) {
+            Some(upload) => {
+                state.avatar_url = Some(upload.avatar_url);
+                state.avatar_removed = false;
+                state.flash = Some("Photo updated.".into());
+            }
+            None => state.error = Some("Unexpected response from the server.".into()),
+        },
         Action::LoadInterests => {
             if let Some(catalog) = parse::<InterestCatalogResponse>(&first.body) {
                 state.interests_catalog = catalog.interests;
             }
         }
         Action::SaveInterests => {
-            state.onboarding.needs_interests = false;
+            if let Some(profile) = parse::<MyProfileResponse>(&first.body) {
+                state.adopt_profile(profile);
+                state.onboarding_checked = true;
+            }
             state.route_after_onboarding();
         }
         Action::SavePreferences => {
-            state.onboarding.needs_preferences = false;
+            if let Some(prefs) = parse::<Preferences>(&first.body) {
+                match &mut state.profile {
+                    Some(profile) => profile.preferences = Some(prefs),
+                    None => {
+                        state.profile = Some(MyProfileResponse {
+                            profile: None,
+                            preferences: Some(prefs),
+                            onboarding: Onboarding::default(),
+                        })
+                    }
+                }
+            }
+            // The second call re-reads the flags; the birthdate step stays as
+            // identity reported it.
+            if let Some(profile) = responses
+                .get(1)
+                .filter(|response| response.ok())
+                .and_then(|response| parse::<MyProfileResponse>(&response.body))
+            {
+                state.adopt_profile(profile);
+                state.onboarding_checked = true;
+            }
             state.route_after_onboarding();
         }
         Action::StartSession => match parse::<DiscoverySession>(&first.body) {
@@ -174,6 +240,19 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
                 }
             }
         }
+        Action::UpdateDiscoverable => {
+            if let Some(prefs) = parse::<Preferences>(&first.body) {
+                state.discoverable = prefs.discoverable;
+                if let Some(profile) = &mut state.profile {
+                    profile.preferences = Some(prefs);
+                }
+            }
+            state.flash = Some(if state.discoverable {
+                "You appear in discovery again.".into()
+            } else {
+                "You are hidden from discovery. Chats stay open.".into()
+            });
+        }
         Action::Decide { pair_id, tag } => {
             state.cards.retain(|card| card.pair_id != pair_id);
             state.swipe_x = 0.0;
@@ -184,7 +263,10 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
                 .and_then(|response| parse::<DecisionResponse>(&response.body))
             {
                 match decision.status.as_str() {
-                    "matched" => state.flash = Some("Mutual Tag! Say hi in Chats.".into()),
+                    "matched" => {
+                        state.new_match = decision.match_id;
+                        state.flash = Some("Mutual Tag! Say hi in Chats.".into());
+                    }
                     "waiting" if tag => {
                         state.flash = Some("Tag sent. You'll match only if they tag back.".into())
                     }
@@ -511,6 +593,25 @@ pub(super) fn apply(state: &mut State, action: Action, results: Vec<Result<ApiRe
             state.profile = responses
                 .first()
                 .and_then(|r| parse::<MyProfileResponse>(&r.body));
+            // Keep the shared discovery switches in step with the server copy.
+            let discoverable = state
+                .profile
+                .as_ref()
+                .and_then(|me| me.preferences.as_ref())
+                .map(|prefs| prefs.discoverable);
+            if let Some(value) = discoverable {
+                state.discoverable = value;
+            }
+            let languages = state
+                .profile
+                .as_ref()
+                .and_then(|me| me.profile.as_ref())
+                .map(|saved| saved.languages.clone());
+            if let Some(list) = languages {
+                if !state.editing_profile {
+                    state.preferred_languages = list;
+                }
+            }
             state.safety = responses
                 .get(1)
                 .and_then(|r| parse::<SafetySettings>(&r.body));

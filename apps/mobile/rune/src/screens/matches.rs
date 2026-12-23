@@ -23,6 +23,37 @@ pub(super) fn matches(state: &State, p: &Palette) -> El {
     if let Some(notice) = notices(state, p) {
         column = column.child(notice);
     }
+    if state.new_match.is_some() {
+        column = column.child(
+            ui::feature_card("new-match", p)
+                .child(ui::heading("It's mutual!", p))
+                .child(
+                    ui::caption(
+                        "You both tagged. Only now can you see each other's profile and chat.",
+                        p,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(
+                            ui::secondary_button("Later", "new-match-later", p)
+                                .grow(1.0)
+                                .on_press(|s: &mut State| s.new_match = None),
+                        )
+                        .child(
+                            ui::primary_button("Say hi", "new-match-chat", p)
+                                .grow(1.0)
+                                .on_press(|s: &mut State| {
+                                    s.new_match = None;
+                                    s.switch_tab(Tab::Chats);
+                                }),
+                        ),
+                ),
+        );
+    }
 
     column = column.child(ui::section_label("Mutual tags", p));
     let mut list = col().key("match-list").w_full().gap(12.0);

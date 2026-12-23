@@ -96,6 +96,42 @@ impl State {
         }
     }
 
+    /// Validate a picked avatar, show it immediately and upload it.
+    pub fn pick_avatar(&mut self, mime: &str, bytes: Vec<u8>) {
+        if let Err(issue) =
+            chummatag_validation::media::validate_image(mime, &bytes, MAX_AVATAR_BYTES)
+        {
+            self.error = Some(issue.message);
+            return;
+        }
+        if self.image_cache.is_none() {
+            let waker = self
+                .image_waker
+                .clone()
+                .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+            self.image_cache = Some(ImageCache::new(waker));
+        }
+        if let Some(cache) = &self.image_cache {
+            self.avatar_preview = Some(cache.load(bytes.clone()));
+        }
+        self.avatar_removed = false;
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        self.request(
+            Action::UploadAvatar,
+            vec![PendingCall::post(
+                "/v1/profile/me/avatar",
+                json!({ "mime": mime, "data_base64": data }),
+            )],
+        );
+    }
+
+    /// Drop the photo locally; the next profile save sends the clear.
+    pub fn remove_avatar(&mut self) {
+        self.avatar_url = None;
+        self.avatar_preview = None;
+        self.avatar_removed = true;
+    }
+
     /// Remember a message plaintext, evicting the oldest entries beyond the
     /// bound. UUIDv7 message ids sort by time, so the smallest id is oldest.
     pub(super) fn cache_plaintext(&mut self, message_id: Uuid, text: String) {

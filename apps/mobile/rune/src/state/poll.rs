@@ -5,6 +5,8 @@ use super::*;
 /// needs to be rebuilt.
 pub fn poll(state: &mut State, dt: f64, _tx: &mut Tx) -> bool {
     let mut changed = false;
+    // Tick the OTP resend cooldown so the button re-enables without a timer.
+    changed |= state.tick_otp_cooldown(dt);
     // Count down the undo window of a Skip; send it when it runs out and no
     // other request occupies the single slot.
     if let Some(pending) = &mut state.pending_skip {
