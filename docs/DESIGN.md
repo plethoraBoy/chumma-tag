@@ -83,7 +83,7 @@ Rules:
 | Doherty Threshold | Feedback under ~400 ms | Press-scale on every control, springing tab highlight, loading states instead of empty ones while busy |
 | Fitts's Law | Bigger, closer targets are faster | Primary actions are 52 pt tall; compact controls stay at least 44 pt; the bottom dock has four equal, labeled targets |
 | Flow | Immersion needs clear goals and feedback | One decision per screen, immediate confirmation banners, no dead ends (every empty state suggests the next step) |
-| Goal-Gradient Effect | Effort rises near the goal | Five-step progress bars during onboarding with "Step X of 5" |
+| Goal-Gradient Effect | Effort rises near the goal | Four-step progress bars during onboarding, in the real order: birthday, profile, interests, preferences |
 | Hick's Law | More choices, slower decisions | Two actions max per card; secondary actions demoted to small buttons |
 | Jakob's Law | Users expect the familiar | Labeled bottom navigation, back button, switches, standard forms and explicit chat security state |
 | Law of Common Region | Boundaries create groups | Every settings group is its own card; conversation and match lists are cards |

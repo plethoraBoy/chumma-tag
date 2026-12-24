@@ -103,11 +103,30 @@ pub struct State {
     pub phone: TextEdit,
     /// The six OTP boxes; each is its own real input.
     pub otp_digits: [TextEdit; 6],
+    /// Seconds left before another code may be requested (0 = ready).
+    pub otp_cooldown: f64,
+    /// True once the profile service's onboarding flags were merged in.
+    /// Until then the app never enters Main, so no mandatory step is skipped.
+    pub onboarding_checked: bool,
     pub birthdate: TextEdit,
     pub display_name: TextEdit,
     pub bio: TextEdit,
     pub age_min: TextEdit,
     pub age_max: TextEdit,
+    /// Who the user wants to meet, restored from saved preferences.
+    pub looking_for: Vec<String>,
+    /// Language tags the user speaks (up to six, like the server).
+    pub preferred_languages: Vec<String>,
+    pub language_input: TextEdit,
+    /// Whether the user appears in other people's discovery.
+    pub discoverable: bool,
+    /// Whether the preferences form was filled from the server once.
+    pub preferences_prefilled: bool,
+    /// Saved avatar path (server-issued) and a locally picked preview.
+    pub avatar_url: Option<String>,
+    pub avatar_preview: Option<Image>,
+    /// True when the saved avatar should be cleared on the next profile save.
+    pub avatar_removed: bool,
     /// Whether the age-range editor is open on Discover.
     pub editing_age: bool,
 
@@ -118,6 +137,8 @@ pub struct State {
     pub cards: Vec<EncounterCard>,
     /// The last skipped card while it is still undoable.
     pub pending_skip: Option<PendingSkip>,
+    /// Match id of a just-made mutual Tag, shown as a celebration until dismissed.
+    pub new_match: Option<Uuid>,
     /// Horizontal offset of the encounter card while it is dragged (points).
     pub swipe_x: f32,
     pub matches: Vec<MatchSummary>,
@@ -195,17 +216,28 @@ impl Default for State {
             country_code: TextEdit::new("+1"),
             phone: TextEdit::new(""),
             otp_digits: std::array::from_fn(|_| TextEdit::new("")),
+            otp_cooldown: 0.0,
+            onboarding_checked: true,
             birthdate: TextEdit::new(""),
             display_name: TextEdit::new(""),
             bio: TextEdit::new(""),
             age_min: TextEdit::new("18"),
             age_max: TextEdit::new("99"),
+            looking_for: Vec::new(),
+            preferred_languages: Vec::new(),
+            language_input: TextEdit::new(""),
+            discoverable: true,
+            preferences_prefilled: false,
+            avatar_url: None,
+            avatar_preview: None,
+            avatar_removed: false,
             editing_age: false,
             interests_catalog: Vec::new(),
             selected_interests: Vec::new(),
             discovering: false,
             cards: Vec::new(),
             pending_skip: None,
+            new_match: None,
             swipe_x: 0.0,
             matches: Vec::new(),
             conversations: Vec::new(),

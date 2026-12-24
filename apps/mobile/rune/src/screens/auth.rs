@@ -16,6 +16,9 @@ fn full_phone(state: &State) -> String {
 }
 
 fn request_otp(s: &mut State) {
+    if s.busy {
+        return;
+    }
     let country = s.country_code.text.trim();
     if country.is_empty() || !country.chars().all(|c| c.is_ascii_digit() || c == '+') {
         s.error = Some("Country code: digits only, like +1 or +91.".into());
@@ -97,6 +100,11 @@ fn otp_code(state: &State) -> String {
 }
 
 fn submit_otp(s: &mut State) {
+    // One verification at a time: a second tap must not replace the first
+    // request (its answer would be dropped).
+    if s.busy {
+        return;
+    }
     let code = otp_code(s);
     if let Err(issue) = chummatag_validation::validate_otp_code(&code) {
         s.error = Some(issue.message);
@@ -116,6 +124,16 @@ fn submit_otp(s: &mut State) {
         )],
     );
 }
+
+/// Ask for another code, but only when the cooldown is over and nothing else
+/// is in flight.
+fn resend_otp(s: &mut State) {
+    if s.otp_cooldown > 0.0 {
+        return;
+    }
+    request_otp(s);
+}
+
 /// A quiet text-only action for secondary choices under a form.
 fn text_action(label: &str, key: &str, p: &Palette) -> El {
     ui::pressable(
@@ -126,6 +144,31 @@ fn text_action(label: &str, key: &str, p: &Palette) -> El {
             .radius(10.0)
             .child(text(label.to_string()).font(ui::BUTTON_SM).color(p.muted)),
     )
+}
+
+/// Resend stays visible but reads as unavailable until the cooldown ends.
+fn resend_action(state: &State, p: &Palette) -> El {
+    let waiting = state.otp_cooldown > 0.0;
+    let label = if waiting {
+        format!("Send a new code in {}s", state.otp_cooldown.ceil() as i64)
+    } else {
+        "Send a new code".to_string()
+    };
+    ui::pressable(
+        el().key("resend-code")
+            .w_full()
+            .h(44.0)
+            .center()
+            .radius(10.0)
+            .role("button")
+            .label(label.clone())
+            .child(
+                text(label)
+                    .font(ui::BUTTON_SM)
+                    .color(if waiting { p.faint } else { p.muted }),
+            ),
+    )
+    .on_press(|s: &mut State| resend_otp(s))
 }
 
 pub(super) fn otp(state: &State, p: &Palette) -> El {
@@ -146,14 +189,17 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
             .on_submit(|s: &mut State, _| submit_otp(s)),
         );
     }
+    let entered = state
+        .otp_digits
+        .iter()
+        .filter(|digit| !digit.text.trim().is_empty())
+        .count();
     card = card
         .child(digits)
+        .child(ui::caption(format!("{entered} of 6 digits entered."), p))
         .child(ui::primary_button("Verify", "verify", p).on_press(|s: &mut State| submit_otp(s)))
         .child(ui::divider(p))
-        .child(
-            text_action("Send a new code", "resend-code", p)
-                .on_press(|s: &mut State| request_otp(s)),
-        )
+        .child(resend_action(state, p))
         .child(
             text_action("Use a different number", "change-number", p).on_press(|s: &mut State| {
                 s.screen = Screen::Phone;
@@ -186,6 +232,31 @@ pub(super) fn otp(state: &State, p: &Palette) -> El {
                 .child(card)
                 .child(ui::micro("We never ask for a password.", p)),
         )
+}
+
+/// Shown only while the profile service's onboarding flags are in flight.
+pub(super) fn checking(state: &State, p: &Palette) -> El {
+    let mut card = ui::feature_card("auth", p)
+        .child(ui::heading("Getting things ready", p))
+        .child(ui::caption("Checking what is left of your setup.", p).w_full());
+    if let Some(notice) = notices(state, p) {
+        card = card.child(notice);
+    }
+    if state.error.is_some() {
+        card = card.child(
+            ui::primary_button("Try again", "retry-onboarding", p).on_press(|s: &mut State| {
+                s.error = None;
+                s.reconcile_onboarding();
+            }),
+        );
+    }
+    col()
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(18.0)
+        .child(row().w_full().child(ui::brand_row(p)))
+        .child(col().w_full().grow(1.0).center().child(card))
 }
 
 const MONTHS: [&str; 12] = [
@@ -337,15 +408,18 @@ pub(super) fn birthdate(state: &State, p: &Palette) -> El {
         );
     auth_shell(
         p,
-        5,
+        1,
         "18+ only.",
         "No exceptions.",
-        "One quick check, then you're in.",
+        "First the age check, then your profile.",
         card,
     )
 }
 
 fn submit_profile(s: &mut State) {
+    if s.busy {
+        return;
+    }
     let display_name = match chummatag_validation::validate_display_name(&s.display_name.text) {
         Ok(name) => name,
         Err(issue) => {
@@ -360,16 +434,123 @@ fn submit_profile(s: &mut State) {
             return;
         }
     };
+    let mut body = json!({ "display_name": display_name, "bio": bio });
+    // Only send the avatar when it changed: an uploaded path, or "" to clear.
+    if let Some(url) = &s.avatar_url {
+        body["avatar_url"] = json!(url);
+    } else if s.avatar_removed {
+        body["avatar_url"] = json!("");
+    }
     s.request(
         Action::SaveProfile,
-        vec![PendingCall::put(
-            "/v1/profile/me",
-            json!({ "display_name": display_name, "bio": bio }),
-        )],
+        vec![PendingCall::put("/v1/profile/me", body)],
     );
 }
 
+/// Normalize the picked file's type, falling back to its extension when the
+/// platform does not report a useful MIME type.
+fn avatar_mime(mime: Option<&str>, name: &str) -> String {
+    let mime = mime.unwrap_or("").to_ascii_lowercase();
+    if mime == "image/jpg" {
+        return "image/jpeg".into();
+    }
+    if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+        return mime;
+    }
+    let name = name.to_ascii_lowercase();
+    if name.ends_with(".png") {
+        "image/png"
+    } else if name.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+    .into()
+}
+
+fn pick_avatar(tx: &mut Tx) {
+    let options =
+        FileDialogOptions::new().filter("Images", &["image/*", "png", "jpg", "jpeg", "webp"]);
+    tx.pick_file(options, |s: &mut State, result, _tx| {
+        let Ok(Some(handle)) = result else {
+            return;
+        };
+        let Ok(bytes) = handle.read_bytes() else {
+            s.error = Some("Could not read the chosen file.".into());
+            return;
+        };
+        let mime = avatar_mime(handle.mime(), handle.name());
+        s.pick_avatar(&mime, bytes);
+    });
+}
+
+/// Photo picker with a live preview of the chosen image.
+pub(super) fn avatar_editor(state: &State, p: &Palette) -> El {
+    let preview = match &state.avatar_preview {
+        Some(image) => el()
+            .w(72.0)
+            .h(72.0)
+            .radius(36.0)
+            .clip_rounded(36.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => ui::avatar(&state.display_name.text, 72.0, p),
+    };
+    let mut actions = col().gap(8.0).grow(1.0).child(
+        ui::secondary_button("Choose photo", "pick-avatar", p)
+            .on_press(|_s: &mut State, tx: &mut Tx| pick_avatar(tx)),
+    );
+    if state.avatar_url.is_some() || state.avatar_preview.is_some() {
+        actions = actions.child(
+            ui::secondary_button("Remove photo", "remove-avatar", p)
+                .on_press(|s: &mut State| s.remove_avatar()),
+        );
+    }
+    row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .child(preview)
+        .child(actions)
+}
+
+/// What a mutual Tag will reveal: name, photo and one line.
+fn profile_preview(state: &State, p: &Palette) -> El {
+    let raw_name = state.display_name.text.trim();
+    let name = if raw_name.is_empty() {
+        "Your name"
+    } else {
+        raw_name
+    };
+    let raw_bio = state.bio.text.trim();
+    let bio = if raw_bio.is_empty() {
+        "A line about you."
+    } else {
+        raw_bio
+    };
+    ui::card("profile-preview", p).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(ui::avatar(name, 44.0, p))
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(2.0)
+                    .child(text(name.to_string()).font(ui::BODY_STRONG).color(p.text))
+                    .child(
+                        text(bio.to_string())
+                            .font(ui::CAPTION)
+                            .color(p.muted)
+                            .wrap(),
+                    ),
+            ),
+    )
+}
+
 pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
+    let name_len = state.display_name.text.chars().count();
+    let bio_len = state.bio.text.chars().count();
     let mut card = ui::feature_card("auth", p)
         .child(ui::heading("Create your profile", p))
         .child(ui::caption("Only people you mutually Tag will ever see this.", p).w_full());
@@ -377,6 +558,7 @@ pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
         card = card.child(notice);
     }
     card = card
+        .child(avatar_editor(state, p))
         .child(
             ui::field(
                 &state.display_name,
@@ -387,6 +569,7 @@ pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
             )
             .on_edit(|s: &mut State| &mut s.display_name),
         )
+        .child(ui::micro(format!("{name_len}/40"), p))
         .child(
             ui::field_tall(
                 &state.bio,
@@ -397,39 +580,30 @@ pub(super) fn profile_setup(state: &State, p: &Palette) -> El {
             )
             .on_edit(|s: &mut State| &mut s.bio),
         )
+        .child(ui::micro(format!("{bio_len}/500"), p))
+        .child(profile_preview(state, p))
         .child(
             ui::primary_button("Continue", "save-profile", p)
                 .on_press(|s: &mut State| submit_profile(s)),
-        )
-        .child(
-            ui::secondary_button("Skip for now", "skip-profile", p).on_press(|s: &mut State| {
-                s.onboarding.needs_profile = false;
-                s.route_after_onboarding();
-            }),
         );
     auth_shell(
         p,
-        3,
+        2,
         "Make it yours.",
         "Stay private.",
-        "Your name and bio only appear after a mutual Tag.",
+        "Your name, photo and bio only appear after a mutual Tag.",
         card,
     )
 }
 
-pub(super) fn toggle_interest(s: &mut State, id: &str) {
-    if let Some(index) = s
-        .selected_interests
-        .iter()
-        .position(|existing| existing == id)
-    {
-        s.selected_interests.remove(index);
-    } else {
-        s.selected_interests.push(id.to_string());
-    }
-}
-
 fn submit_interests(s: &mut State) {
+    if s.busy {
+        return;
+    }
+    if s.selected_interests.is_empty() {
+        s.error = Some("Pick at least one interest so people can find common ground.".into());
+        return;
+    }
     let interests = s.selected_interests.clone();
     s.request(
         Action::SaveInterests,
@@ -440,7 +614,80 @@ fn submit_interests(s: &mut State) {
     );
 }
 
+const LOOKING_FOR_OPTIONS: [(&str, &str); 4] = [
+    ("friends", "Friends"),
+    ("chat", "Chat"),
+    ("activities", "Activities"),
+    ("community", "Community"),
+];
+
+fn looking_for_labels(ids: &[String]) -> String {
+    ids.iter()
+        .filter_map(|id| {
+            LOOKING_FOR_OPTIONS
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, label)| *label)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Language tags with add/remove, capped at six like the server.
+pub(super) fn language_editor(state: &State, p: &Palette) -> El {
+    let mut chips = row().key("languages").w_full().gap(8.0).flex_wrap();
+    for tag in &state.preferred_languages {
+        let value = tag.clone();
+        chips = chips.child(
+            ui::chip(tag.to_uppercase(), true, p)
+                .key(format!("language-{tag}"))
+                .on_press(move |s: &mut State| s.remove_language(&value)),
+        );
+    }
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    ui::field(
+                        &state.language_input,
+                        "language-input",
+                        "",
+                        "en, hi, pt-BR…",
+                        p,
+                    )
+                    .grow(1.0)
+                    .on_edit(|s: &mut State| &mut s.language_input)
+                    .on_submit(|s: &mut State, _| {
+                        let value = s.language_input.text.clone();
+                        s.add_language(&value);
+                    }),
+                )
+                .child(
+                    ui::small_button("Add", "add-language", p).on_press(|s: &mut State| {
+                        let value = s.language_input.text.clone();
+                        s.add_language(&value);
+                    }),
+                ),
+        )
+        .child(chips)
+        .child(ui::micro(
+            format!(
+                "{}/6 · Tap a tag to remove it. Shared languages show on cards.",
+                state.preferred_languages.len()
+            ),
+            p,
+        ))
+}
+
 fn submit_preferences(s: &mut State) {
+    if s.busy {
+        return;
+    }
     let parse_age = |text: &str, fallback: i32| -> Result<i32, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -469,12 +716,23 @@ fn submit_preferences(s: &mut State) {
         s.error = Some(issue.message);
         return;
     }
+    let mut body = json!({
+        "age_min": age_min,
+        "age_max": age_max,
+        // The user's choice, never a hardcoded true.
+        "discoverable": s.discoverable,
+        "languages": s.preferred_languages,
+    });
+    if !s.looking_for.is_empty() {
+        body["looking_for"] = json!(s.looking_for);
+    }
     s.request(
         Action::SavePreferences,
-        vec![PendingCall::put(
-            "/v1/profile/me/preferences",
-            json!({ "age_min": age_min, "age_max": age_max, "discoverable": true }),
-        )],
+        vec![
+            PendingCall::put("/v1/profile/me/preferences", body),
+            // Re-read the onboarding flags after saving.
+            PendingCall::get("/v1/profile/me"),
+        ],
     );
 }
 
@@ -488,26 +746,65 @@ pub(super) fn interests(state: &State, p: &Palette) -> El {
             ui::chip(label, selected, p)
                 .h(44.0)
                 .key(format!("interest-{id}"))
-                .on_press(move |s: &mut State| toggle_interest(s, &id)),
+                .on_press(move |s: &mut State| s.toggle_interest(&id)),
         );
     }
-    if state.interests_catalog.is_empty() {
-        chips = chips.child(ui::caption("Loading interests…", p));
-    }
+    let count = state.selected_interests.len();
     let mut card = ui::feature_card("auth", p);
     if let Some(notice) = notices(state, p) {
         card = card.child(notice);
     }
-    card = card.child(chips).child(
-        ui::primary_button("Continue", "save-interests", p)
-            .on_press(|s: &mut State| submit_interests(s)),
+    card = card.child(
+        row()
+            .w_full()
+            .justify_between()
+            .center_y()
+            .child(ui::micro("Pick a few", p))
+            .child(ui::count_pill(
+                format!("{count}/{}", State::MAX_INTERESTS),
+                p,
+            )),
     );
+    if state.interests_catalog.is_empty() {
+        card = card.child(if state.busy {
+            ui::loading_state("Loading interests", "One moment.", p)
+        } else {
+            ui::empty_state_action(
+                "Interests didn't load",
+                "Check your connection and try again.",
+                Some(
+                    ui::small_button("Retry", "retry-interests", p).on_press(|s: &mut State| {
+                        s.request(
+                            Action::LoadInterests,
+                            vec![PendingCall::get("/v1/profile/interests")],
+                        );
+                    }),
+                ),
+                p,
+            )
+        });
+    } else {
+        card = card.child(chips);
+    }
+    card = card
+        .child(ui::caption(
+            if count < 3 {
+                "Pick at least 3 so cards can show common ground."
+            } else {
+                "Shared interests are the first thing a card shows."
+            },
+            p,
+        ))
+        .child(
+            ui::primary_button("Continue", "save-interests", p)
+                .on_press(|s: &mut State| submit_interests(s)),
+        );
     auth_shell(
         p,
-        4,
+        3,
         "What are you into?",
         "Pick a few.",
-        "Shared interests are the first thing a card shows.",
+        "Your interests help people find common ground before anyone's name is shown.",
         card,
     )
 }
@@ -538,6 +835,15 @@ pub(super) fn preferences(state: &State, p: &Palette) -> El {
         .parse()
         .unwrap_or(99)
         .clamp(min, 99);
+    let mut looking = row().key("looking-for").w_full().gap(8.0).flex_wrap();
+    for (id, label) in LOOKING_FOR_OPTIONS {
+        let selected = state.looking_for.iter().any(|existing| existing == id);
+        looking = looking.child(
+            ui::chip(label, selected, p)
+                .key(format!("looking-{id}"))
+                .on_press(move |s: &mut State| s.toggle_looking_for(id)),
+        );
+    }
     let mut card = ui::feature_card("auth", p)
         .child(ui::heading("Who do you want to see?", p))
         .child(
@@ -551,6 +857,10 @@ pub(super) fn preferences(state: &State, p: &Palette) -> El {
         card = card.child(notice);
     }
     card = card
+        .child(ui::micro("Looking for", p))
+        .child(looking)
+        .child(ui::micro("Languages you speak", p))
+        .child(language_editor(state, p))
         .child(
             row()
                 .w_full()
@@ -588,13 +898,46 @@ pub(super) fn preferences(state: &State, p: &Palette) -> El {
                         .on_press(move |s: &mut State| bump_age(&mut s.age_max, 1, min, 99)),
                 ),
         )
+        .child(ui::divider(p))
+        .child(
+            ui::switch_row_detail(
+                "Appear in discovery",
+                "Off hides your card from new people. Your chats stay open.",
+                state.discoverable,
+                "discoverable",
+                p,
+            )
+            .on_press(|s: &mut State| s.discoverable = !s.discoverable),
+        )
+        .child(
+            ui::card("discovery-privacy", p)
+                .child(ui::heading("How discovery works", p))
+                .child(
+                    ui::caption(
+                        "ChummaTag uses Bluetooth proximity only to notice that you crossed paths. Your card shows shared interests, never your name or photo; those appear only after you both Tag. You can hide from discovery at any time here or in Profile.",
+                        p,
+                    )
+                    .w_full(),
+                ),
+        )
+        .child(ui::caption(
+            {
+                let labels = looking_for_labels(&state.looking_for);
+                if labels.is_empty() {
+                    format!("Ages {min}–{max}. Open to anyone in that range.")
+                } else {
+                    format!("Ages {min}–{max}. Open to {labels}.")
+                }
+            },
+            p,
+        ))
         .child(
             ui::primary_button("Start meeting people", "save-preferences", p)
                 .on_press(|s: &mut State| submit_preferences(s)),
         );
     auth_shell(
         p,
-        6,
+        4,
         "Your range.",
         "Their range.",
         "You only meet people whose range includes you too.",

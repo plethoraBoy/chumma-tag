@@ -2,17 +2,22 @@ use super::apply::*;
 use super::*;
 
 #[test]
-fn onboarding_routing_is_profile_then_interests_then_birthdate() {
-    let mut state = State::default();
-    state.session = Some(Session::default());
-    // Everything is missing: the first run starts with the name.
-    state.onboarding = Onboarding {
-        needs_profile: true,
-        needs_interests: true,
-        needs_birthdate: true,
-        needs_preferences: true,
-        ..Onboarding::default()
+fn onboarding_routing_follows_birthdate_profile_interests_preferences() {
+    let mut state = State {
+        session: Some(Session::default()),
+        // Everything is missing: the 18+ check comes first.
+        onboarding: Onboarding {
+            needs_profile: true,
+            needs_interests: true,
+            needs_birthdate: true,
+            needs_preferences: true,
+        },
+        ..State::default()
     };
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Birthdate);
+
+    state.onboarding.needs_birthdate = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::ProfileSetup);
 
@@ -22,15 +27,102 @@ fn onboarding_routing_is_profile_then_interests_then_birthdate() {
 
     state.onboarding.needs_interests = false;
     state.route_after_onboarding();
-    assert_eq!(state.screen, Screen::Birthdate);
-
-    state.onboarding.needs_birthdate = false;
-    state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Preferences);
 
     state.onboarding.needs_preferences = false;
     state.route_after_onboarding();
     assert_eq!(state.screen, Screen::Main);
+}
+
+#[test]
+fn main_is_not_entered_until_profile_onboarding_was_checked() {
+    let mut state = State {
+        session: Some(Session::default()),
+        onboarding_checked: false,
+        ..State::default()
+    };
+    state.route_after_onboarding();
+    assert_eq!(
+        state.screen,
+        Screen::Checking,
+        "a returning user waits for the real flags instead of skipping steps"
+    );
+    state.onboarding_checked = true;
+    state.route_after_onboarding();
+    assert_eq!(state.screen, Screen::Main);
+}
+
+#[test]
+fn profile_flags_merge_without_clearing_the_identity_birthdate_step() {
+    let mut state = State {
+        onboarding: Onboarding {
+            needs_birthdate: true,
+            ..Onboarding::default()
+        },
+        ..State::default()
+    };
+    // The profile service always reports needs_birthdate: false; it does not
+    // own that step and must not be able to clear it.
+    state.merge_server_onboarding(&Onboarding {
+        needs_birthdate: false,
+        needs_profile: true,
+        needs_interests: true,
+        needs_preferences: true,
+    });
+    assert!(state.onboarding.needs_birthdate);
+    assert!(state.onboarding.needs_profile);
+    assert!(state.onboarding.needs_interests);
+    assert!(state.onboarding.needs_preferences);
+}
+
+#[test]
+fn adopting_the_profile_restores_flags_and_saved_choices() {
+    let mut state = State::default();
+    state.adopt_profile(MyProfileResponse {
+        profile: Some(Profile {
+            user_id: Uuid::new_v4(),
+            display_name: "Aria".into(),
+            bio: "Coffee and films.".into(),
+            avatar_url: Some("/media/avatars/a.png".into()),
+            interests: vec!["coffee".into()],
+            languages: vec!["en".into()],
+            visibility: "visible".into(),
+        }),
+        preferences: Some(Preferences {
+            looking_for: vec!["friends".into()],
+            age_min: Some(25),
+            age_max: Some(40),
+            discoverable: false,
+            languages: vec!["en".into(), "hi".into()],
+        }),
+        onboarding: Onboarding {
+            needs_interests: true,
+            ..Onboarding::default()
+        },
+    });
+    assert_eq!(state.display_name.text, "Aria");
+    assert_eq!(state.bio.text, "Coffee and films.");
+    assert_eq!(state.selected_interests, vec!["coffee"]);
+    assert_eq!(state.avatar_url.as_deref(), Some("/media/avatars/a.png"));
+    assert_eq!(state.looking_for, vec!["friends"]);
+    assert_eq!(state.preferred_languages, vec!["en", "hi"]);
+    assert_eq!(state.age_min.text, "25");
+    assert_eq!(state.age_max.text, "40");
+    assert!(!state.discoverable);
+    assert!(state.onboarding.needs_interests);
+}
+
+#[test]
+fn interests_are_capped_at_ten_and_can_be_removed() {
+    let mut state = State::default();
+    for index in 0..12 {
+        state.toggle_interest(&format!("interest-{index}"));
+    }
+    assert_eq!(state.selected_interests.len(), 10);
+    assert!(state.error.is_some(), "going over the cap is explained");
+    state.toggle_interest("interest-0");
+    assert_eq!(state.selected_interests.len(), 9);
+    assert!(!state.selected_interests.iter().any(|id| id == "interest-0"));
 }
 
 #[test]
@@ -958,4 +1050,114 @@ fn a_trusted_contact_needs_a_real_name_and_phone() {
     state.trusted_phone = TextEdit::new("+91 90000 00001");
     state.add_trusted_contact();
     assert!(state.flash.as_deref().unwrap_or_default().contains("Name"));
+}
+
+#[test]
+fn otp_resend_cooldown_ticks_down_and_stops_at_zero() {
+    let mut state = State {
+        otp_cooldown: 2.0,
+        ..State::default()
+    };
+    assert!(state.tick_otp_cooldown(0.5));
+    assert_eq!(state.otp_cooldown, 1.5);
+    assert!(state.tick_otp_cooldown(10.0));
+    assert_eq!(state.otp_cooldown, 0.0);
+    assert!(!state.tick_otp_cooldown(1.0), "nothing left to tick");
+}
+
+#[test]
+fn requesting_a_code_starts_the_resend_cooldown() {
+    let mut state = State::default();
+    apply(
+        &mut state,
+        Action::RequestOtp,
+        vec![Ok(response(json!({})))],
+    );
+    assert_eq!(state.screen, Screen::Otp);
+    assert!(state.otp_cooldown > 0.0);
+}
+
+#[test]
+fn verifying_reconciles_the_profile_flags_before_entering_main() {
+    let mut state = State {
+        base_url: TextEdit::new("http://127.0.0.1:18080"),
+        ..State::default()
+    };
+    apply(
+        &mut state,
+        Action::VerifyOtp,
+        vec![Ok(response(json!({
+            "user": {
+                "id": Uuid::new_v4(),
+                "phone_masked": "+1 555 010 9999",
+                "adult_verified": true,
+                "status": "active"
+            },
+            "onboarding": {
+                "needs_birthdate": false,
+                "needs_profile": false,
+                "needs_interests": false,
+                "needs_preferences": false
+            },
+            "tokens": { "access_token": "access", "refresh_token": "refresh" }
+        })))],
+    );
+    // Identity said nothing is missing, but only the profile service knows
+    // about profile, interests and preferences: wait for it, never Main yet.
+    assert_eq!(state.screen, Screen::Checking);
+    assert!(!state.onboarding_checked);
+
+    apply(
+        &mut state,
+        Action::ReconcileOnboarding,
+        vec![Ok(response(json!({
+            "profile": null,
+            "preferences": null,
+            "onboarding": {
+                "needs_birthdate": false,
+                "needs_profile": true,
+                "needs_interests": true,
+                "needs_preferences": true
+            }
+        })))],
+    );
+    assert_eq!(state.screen, Screen::ProfileSetup);
+    assert!(state.onboarding_checked);
+    assert!(state.onboarding.needs_interests);
+}
+
+#[test]
+fn languages_are_validated_capped_and_removable() {
+    let mut state = State::default();
+    state.add_language("EN");
+    assert_eq!(state.preferred_languages, vec!["en"]);
+    state.add_language("en");
+    assert_eq!(state.preferred_languages.len(), 1, "no duplicates");
+    state.add_language("not a tag");
+    assert!(state.error.is_some());
+    for tag in ["fr", "hi", "es", "de", "ja"] {
+        state.add_language(tag);
+    }
+    assert_eq!(state.preferred_languages.len(), 6);
+    state.add_language("ko");
+    assert_eq!(state.preferred_languages.len(), 6, "the server caps at six");
+    state.remove_language("FR");
+    assert_eq!(state.preferred_languages.len(), 5);
+}
+
+#[test]
+fn a_mutual_tag_opens_the_celebration() {
+    let mut state = State::default();
+    let match_id = Uuid::new_v4();
+    apply(
+        &mut state,
+        Action::Decide {
+            pair_id: Uuid::new_v4(),
+            tag: true,
+        },
+        vec![Ok(response(
+            json!({ "status": "matched", "match_id": match_id }),
+        ))],
+    );
+    assert_eq!(state.new_match, Some(match_id));
 }

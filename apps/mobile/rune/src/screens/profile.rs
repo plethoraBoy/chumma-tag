@@ -45,6 +45,19 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
     if !bio.is_empty() {
         me_card = me_card.child(ui::caption(bio, p).w_full());
     }
+    let languages = state
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.profile.as_ref())
+        .map(|profile| profile.languages.clone())
+        .unwrap_or_default();
+    if !languages.is_empty() {
+        let mut tags = row().w_full().gap(6.0).flex_wrap();
+        for tag in languages {
+            tags = tags.child(ui::outline_pill(tag.to_uppercase(), p));
+        }
+        me_card = me_card.child(tags);
+    }
     column = column.child(me_card);
 
     // Your details: edit the name, bio and interests shown after a mutual tag.
@@ -70,6 +83,9 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
                     )
                     .on_edit(|s: &mut State| &mut s.bio),
                 )
+                .child(avatar_editor(state, p))
+                .child(ui::micro("Languages", p))
+                .child(language_editor(state, p))
                 .child(ui::micro("Interests", p)),
         );
         if state.interests_catalog.is_empty() {
@@ -98,7 +114,7 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
                     let id = id.clone();
                     line = line.child(
                         ui::chip(label.clone(), selected, p)
-                            .on_press(move |s: &mut State| toggle_interest(s, &id)),
+                            .on_press(move |s: &mut State| s.toggle_interest(&id)),
                     );
                 }
                 editor = editor.child(line);
@@ -139,9 +155,29 @@ pub(super) fn profile(state: &State, p: &Palette) -> El {
 
     // Discovery.
     column = column.child(ui::section_label("Discovery", p));
-    let mut discovery = ui::group("discovery", p);
+    let mut discovery = ui::group("discovery", p).child(
+        ui::switch_row_detail(
+            "Appear in discovery",
+            "Off hides your card from new people. Your chats stay open.",
+            state.discoverable,
+            "discoverable",
+            p,
+        )
+        .on_press(|s: &mut State| {
+            let next = !s.discoverable;
+            s.discoverable = next;
+            s.request(
+                Action::UpdateDiscoverable,
+                vec![PendingCall::put(
+                    "/v1/profile/me/preferences",
+                    json!({ "discoverable": next }),
+                )],
+            );
+        }),
+    );
     if let Some(settings) = &state.safety {
         discovery = discovery
+            .child(ui::row_divider(p))
             .child(
                 ui::switch_row_detail(
                     "Pause discovery",

@@ -419,10 +419,10 @@ pub fn scroll_column(key: &str) -> El {
         })
 }
 
-/// Onboarding progress; `step` is 1-based.
-pub fn step_progress(step: usize, p: &Palette) -> El {
+/// Onboarding progress; `step` is 1-based out of `total`.
+pub fn step_progress(step: usize, total: usize, p: &Palette) -> El {
     let mut row = rune::row().w_full().gap(6.0);
-    for index in 1..=6 {
+    for index in 1..=total.max(1) {
         let filled = index <= step;
         row = row.child(el().h(3.0).grow(1.0).radius(2.0).fill(if filled {
             p.brand
@@ -759,6 +759,7 @@ pub const OTP_DIGIT: TextStyle = TextStyle::new(22.0, 700.0).lh(28.0).tracking(0
 /// One box of a segmented code entry. Every box is a real text input, so the
 /// platform keyboard, IME and focus behave exactly as in any other field.
 pub fn code_box_input(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> El {
+    let filled = !edit.text.trim().is_empty();
     text_input(edit, OTP_DIGIT)
         .key(key.to_string())
         .placeholder("•", p.faint)
@@ -770,8 +771,11 @@ pub fn code_box_input(edit: &TextEdit, key: &str, label: &str, p: &Palette) -> E
         .min_w(0.0)
         .padding(10.0)
         .radius(14.0)
-        .fill(p.input)
-        .border(1.0, p.border)
+        .fill(if filled { p.surface_alt } else { p.input })
+        .border(1.0, if filled { p.brand } else { p.border })
+        // The focused box is the one the keyboard types into: make that
+        // obvious in every theme.
+        .focus_ring(2.0, 2.0, p.focus)
         .label(label)
         .max_len(1)
         .input_mode(rune::InputMode::Numeric)

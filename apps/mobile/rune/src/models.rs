@@ -65,6 +65,10 @@ pub struct Profile {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub interests: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub visibility: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -77,6 +81,8 @@ pub struct Preferences {
     pub age_max: Option<i32>,
     #[serde(default)]
     pub discoverable: bool,
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -99,6 +105,11 @@ pub struct Interest {
 #[derive(Clone, Debug, Deserialize)]
 pub struct InterestCatalogResponse {
     pub interests: Vec<Interest>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AvatarUploadResponse {
+    pub avatar_url: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]

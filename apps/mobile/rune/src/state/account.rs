@@ -2,11 +2,80 @@ use super::*;
 use chummatag_validation as validation;
 
 impl State {
+    /// The server caps interests at ten.
+    pub const MAX_INTERESTS: usize = 10;
+
     pub fn my_id(&self) -> Option<Uuid> {
         self.session.as_ref().map(|session| session.user.id)
     }
     pub fn me(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    /// Toggle one interest chip, never going over the server's cap.
+    pub fn toggle_interest(&mut self, id: &str) {
+        if let Some(index) = self
+            .selected_interests
+            .iter()
+            .position(|existing| existing == id)
+        {
+            self.selected_interests.remove(index);
+            return;
+        }
+        if self.selected_interests.len() >= Self::MAX_INTERESTS {
+            self.error = Some(format!(
+                "You can pick up to {} interests.",
+                Self::MAX_INTERESTS
+            ));
+            return;
+        }
+        self.selected_interests.push(id.to_string());
+    }
+
+    /// Toggle one "looking for" option.
+    pub fn toggle_looking_for(&mut self, id: &str) {
+        if let Some(index) = self.looking_for.iter().position(|existing| existing == id) {
+            self.looking_for.remove(index);
+        } else {
+            self.looking_for.push(id.to_string());
+        }
+    }
+
+    /// Count the OTP resend cooldown down; true when the display changed.
+    pub fn tick_otp_cooldown(&mut self, dt: f64) -> bool {
+        if self.otp_cooldown <= 0.0 {
+            return false;
+        }
+        self.otp_cooldown = (self.otp_cooldown - dt).max(0.0);
+        true
+    }
+
+    /// Add one validated language tag (max six, no duplicates).
+    pub fn add_language(&mut self, raw: &str) {
+        let tag = match validation::validate_language_tag(raw) {
+            Ok(tag) => tag,
+            Err(issue) => {
+                self.error = Some(issue.message);
+                return;
+            }
+        };
+        if self.preferred_languages.len() >= 6 {
+            self.error = Some("You can add up to 6 languages.".into());
+            return;
+        }
+        if !self
+            .preferred_languages
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&tag))
+        {
+            self.preferred_languages.push(tag);
+        }
+        self.language_input = TextEdit::new("");
+    }
+
+    pub fn remove_language(&mut self, tag: &str) {
+        self.preferred_languages
+            .retain(|existing| !existing.eq_ignore_ascii_case(tag));
     }
 
     /// Queue a batch of API calls; [`poll`] applies the responses.
@@ -226,6 +295,10 @@ impl State {
             self.display_name = TextEdit::new(profile.display_name.clone());
             self.bio = TextEdit::new(profile.bio.clone());
             self.selected_interests = profile.interests.clone();
+            self.preferred_languages = profile.languages.clone();
+            self.avatar_url = profile.avatar_url.clone();
+            self.avatar_preview = None;
+            self.avatar_removed = false;
         }
         if self.interests_catalog.is_empty() {
             self.request(
@@ -256,12 +329,21 @@ impl State {
             }
         };
         let interests = self.selected_interests.clone();
+        let languages = self.preferred_languages.clone();
+        let mut body = json!({
+            "display_name": display_name,
+            "bio": bio,
+            "interests": interests,
+            "languages": languages,
+        });
+        if let Some(url) = &self.avatar_url {
+            body["avatar_url"] = json!(url);
+        } else if self.avatar_removed {
+            body["avatar_url"] = json!("");
+        }
         self.request(
             Action::UpdateProfileDetails,
-            vec![PendingCall::put(
-                "/v1/profile/me",
-                json!({ "display_name": display_name, "bio": bio, "interests": interests }),
-            )],
+            vec![PendingCall::put("/v1/profile/me", body)],
         );
     }
 

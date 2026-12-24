@@ -158,8 +158,24 @@ impl State {
         self.screen = Screen::Phone;
         self.tab = Tab::Discover;
         self.onboarding = Onboarding::default();
+        self.onboarding_checked = true;
+        self.otp_cooldown = 0.0;
+        self.otp_digits = std::array::from_fn(|_| TextEdit::new(""));
+        self.birthdate = TextEdit::new("");
+        self.display_name = TextEdit::new("");
+        self.bio = TextEdit::new("");
+        self.selected_interests.clear();
+        self.looking_for.clear();
+        self.preferred_languages.clear();
+        self.language_input = TextEdit::new("");
+        self.discoverable = true;
+        self.preferences_prefilled = false;
+        self.avatar_url = None;
+        self.avatar_preview = None;
+        self.avatar_removed = false;
         self.cards.clear();
         self.matches.clear();
+        self.new_match = None;
         self.conversations.clear();
         self.messages.clear();
         self.open_conversation = None;
@@ -182,19 +198,90 @@ impl State {
         self.pin_approve = TextEdit::new("");
     }
 
+    /// Ask the profile service for the full onboarding flags. Identity only
+    /// knows the birthdate step; profile, interests and preferences live in
+    /// the profile service's schema.
+    pub fn reconcile_onboarding(&mut self) {
+        self.onboarding_checked = false;
+        self.request(
+            Action::ReconcileOnboarding,
+            vec![PendingCall::get("/v1/profile/me")],
+        );
+    }
+
+    /// Merge profile-service flags without ever clearing the birthdate step:
+    /// only the identity service knows whether an 18+ birthdate was saved.
+    pub fn merge_server_onboarding(&mut self, server: &Onboarding) {
+        self.onboarding.needs_profile = server.needs_profile;
+        self.onboarding.needs_interests = server.needs_interests;
+        self.onboarding.needs_preferences = server.needs_preferences;
+    }
+
+    /// Adopt a `/v1/profile/me` response: flags, saved profile and preferences.
+    pub fn adopt_profile(&mut self, profile: MyProfileResponse) {
+        self.merge_server_onboarding(&profile.onboarding);
+        if let Some(saved) = &profile.profile {
+            if self.display_name.text.trim().is_empty() {
+                self.display_name = TextEdit::new(saved.display_name.clone());
+            }
+            if self.bio.text.trim().is_empty() {
+                self.bio = TextEdit::new(saved.bio.clone());
+            }
+            if self.selected_interests.is_empty() && !saved.interests.is_empty() {
+                self.selected_interests = saved.interests.clone();
+            }
+            if !self.avatar_removed {
+                self.avatar_url = saved.avatar_url.clone();
+            }
+        }
+        if let Some(prefs) = &profile.preferences {
+            if !self.preferences_prefilled {
+                self.looking_for = prefs.looking_for.clone();
+                self.preferred_languages = prefs.languages.clone();
+                self.discoverable = prefs.discoverable;
+                if let Some(min) = prefs.age_min {
+                    self.age_min = TextEdit::new(min.to_string());
+                }
+                if let Some(max) = prefs.age_max {
+                    self.age_max = TextEdit::new(max.to_string());
+                }
+                self.preferences_prefilled = true;
+            }
+        }
+        self.profile = Some(profile);
+    }
+
+    /// True while the user is somewhere in the first-run flow.
+    pub fn in_onboarding(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Checking
+                | Screen::Birthdate
+                | Screen::ProfileSetup
+                | Screen::Interests
+                | Screen::Preferences
+        )
+    }
+
     pub fn route_after_onboarding(&mut self) {
-        // First-run order: name, then interests (and who you want to see),
-        // then the 18+ birthdate check before the app opens.
-        if self.onboarding.needs_profile {
+        // First-run order matches the backend's flags: the 18+ birthdate
+        // check, then profile, interests and preferences. The discovery
+        // privacy explanation ends the preferences step, before Main.
+        if self.onboarding.needs_birthdate {
+            self.screen = Screen::Birthdate;
+        } else if !self.onboarding_checked {
+            self.screen = Screen::Checking;
+        } else if self.onboarding.needs_profile {
             self.screen = Screen::ProfileSetup;
         } else if self.onboarding.needs_interests {
             self.screen = Screen::Interests;
-            self.request(
-                Action::LoadInterests,
-                vec![PendingCall::get("/v1/profile/interests")],
-            );
-        } else if self.onboarding.needs_birthdate {
-            self.screen = Screen::Birthdate;
+            // Load the catalog once; repeated visits reuse it.
+            if self.interests_catalog.is_empty() {
+                self.request(
+                    Action::LoadInterests,
+                    vec![PendingCall::get("/v1/profile/interests")],
+                );
+            }
         } else if self.onboarding.needs_preferences {
             self.screen = Screen::Preferences;
         } else {

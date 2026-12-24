@@ -33,8 +33,14 @@ const MAX_CACHED_PLAINTEXTS: usize = 500;
 /// Same limit the chat service enforces on attachments.
 const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 
+/// Same limit the profile service enforces on avatars.
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
 /// How long a skipped card stays undoable before its decision is sent.
 const UNDO_WINDOW_SECONDS: f64 = 5.0;
+
+/// How long the OTP screen waits before another code may be requested.
+const RESEND_COOLDOWN_SECONDS: f64 = 30.0;
 
 /// Past this horizontal travel (points), releasing a dragged card decides it.
 pub const SWIPE_COMMIT_POINTS: f32 = 64.0;
